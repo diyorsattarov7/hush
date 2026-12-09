@@ -6,7 +6,54 @@ extern "C"
 #include <libavutil/opt.h>
 };
 
+#include <cerrno>
+#include <cstdio>
+#include <memory>
+
 #include <iostream>
+
+struct frame_deleter
+{
+    void operator()(AVFrame *frame) const noexcept { av_frame_free(&frame); }
+};
+
+struct packet_deleter
+{
+    void operator()(AVPacket *packet) const noexcept
+    {
+        av_packet_free(&packet);
+    }
+};
+
+struct codec_context_deleter
+{
+    void operator()(AVCodecContext *c) const noexcept
+    {
+        avcodec_free_context(&c);
+    }
+};
+
+struct file_deleter
+{
+    void operator()(FILE *file) const noexcept
+    {
+        if (file)
+            fclose(file);
+    }
+};
+
+// .get() returns raw pointer without transferring ownership
+// .reset() free the resource and becomes empty
+// .reset(ptr) frees the old resource and owns the new one
+// .release() gives up ownership wihtout freeing the reseource and returns the
+// raw pointer
+// std::move() enables ownership transfer to another smart pointer
+
+using frame_ptr = std::unique_ptr<AVFrame, frame_deleter>;
+using packet_ptr = std::unique_ptr<AVPacket, packet_deleter>;
+using codec_context_ptr =
+    std::unique_ptr<AVCodecContext, codec_context_deleter>;
+using file_ptr = std::unique_ptr<FILE, file_deleter>;
 
 int receive_packets(AVCodecContext *c, AVPacket *pkt, FILE *f)
 {
@@ -57,47 +104,26 @@ int main(int argc, char **argv)
     const char *codec_name = argv[2];
 
     const AVCodec *codec;
-    AVCodecContext *c = nullptr;
-    AVFrame *frame = nullptr;
-    AVPacket *pkt = nullptr;
-    FILE *f = nullptr;
-
-    auto cleanup = [&]()
-    {
-        int result = 0;
-
-        if (f != nullptr)
-        {
-            if (fclose(f) != 0)
-            {
-                std::cerr << "Failed to close output file" << std::endl;
-                result = 1;
-            }
-
-            f = nullptr;
-        }
-
-        av_packet_free(&pkt);
-        av_frame_free(&frame);
-        avcodec_free_context(&c);
-
-        return result;
-    };
+    codec_context_ptr c;
+    frame_ptr frame;
+    packet_ptr pkt;
+    file_ptr f;
 
     codec = avcodec_find_encoder_by_name(codec_name);
 
     if (codec == nullptr)
     {
         std::cerr << "Encoder not found" << std::endl;
-        return -1;
+        return 1;
     }
 
-    c = avcodec_alloc_context3(codec);
+    // c = avcodec_alloc_context3(codec);
+    c.reset(avcodec_alloc_context3(codec));
 
     if (c == nullptr)
     {
         std::cerr << "Failed to allocate context" << std::endl;
-        return -1;
+        return 1;
     }
 
     c->width = 1920;
@@ -108,21 +134,20 @@ int main(int argc, char **argv)
     c->pix_fmt = AV_PIX_FMT_YUV420P;
     c->max_b_frames = 0;
 
-    int ret = avcodec_open2(c, codec, nullptr);
+    int ret = avcodec_open2(c.get(), codec, nullptr);
 
     if (ret < 0)
     {
         std::cerr << "avcodec_open2 failed" << std::endl;
-        return -1;
+        return 1;
     }
 
-    frame = av_frame_alloc();
-    pkt = av_packet_alloc();
+    frame.reset(av_frame_alloc());
+    pkt.reset(av_packet_alloc());
 
     if (frame == nullptr || pkt == nullptr)
     {
         std::cerr << "Failed to allocate frame or packet" << std::endl;
-        cleanup();
         return 1;
     }
 
@@ -130,31 +155,32 @@ int main(int argc, char **argv)
     frame->width = c->width;
     frame->height = c->height;
 
-    ret = av_frame_get_buffer(frame, 0);
+    ret = av_frame_get_buffer(frame.get(), 0);
 
     if (ret < 0)
     {
         std::cerr << "av_frame_get_buffer failed" << std::endl;
-        return -1;
+        return 1;
     }
 
-    f = fopen(filename, "wb");
+    f.reset(fopen(filename, "wb"));
 
     if (f == nullptr)
     {
         std::cerr << "Failed to open output file" << std::endl;
+        return 1;
     }
 
     for (int i = 0; i < 300; i++)
     {
-        if (av_frame_make_writable(frame) < 0)
+        if (av_frame_make_writable(frame.get()) < 0)
         {
             std::cerr << "av_frame_make_writable failed" << std::endl;
             return -1;
         }
-        for (int x = 0; x < frame->width; x++)
+        for (int y = 0; y < frame->height; y++)
         {
-            for (int y = 0; y < frame->height; y++)
+            for (int x = 0; x < frame->width; x++)
             {
                 frame->data[0][y * frame->linesize[0] + x] = x + y + i * 3;
             }
@@ -171,44 +197,42 @@ int main(int argc, char **argv)
 
         frame->pts = i;
 
-        ret = avcodec_send_frame(c, frame);
+        ret = avcodec_send_frame(c.get(), frame.get());
 
         if (ret < 0)
         {
             std::cerr << "Failed to send frame" << ret << std::endl;
-            cleanup();
             return 1;
         }
 
-        ret = receive_packets(c, pkt, f);
+        ret = receive_packets(c.get(), pkt.get(), f.get());
 
         if (ret < 0)
         {
             std::cerr << "failed to send frame: " << ret << std::endl;
-            cleanup();
             return 1;
         }
     }
 
-    ret = avcodec_send_frame(c, nullptr);
+    ret = avcodec_send_frame(c.get(), nullptr);
 
     if (ret < 0)
     {
         std::cerr << "Failed to flush encoder" << std::endl;
-        cleanup();
         return 1;
     }
 
-    ret = receive_packets(c, pkt, f);
+    ret = receive_packets(c.get(), pkt.get(), f.get());
 
     if (ret < 0)
     {
-        cleanup();
         return 1;
     }
 
-    if (cleanup() != 0)
-        return 1;
+    if (std::fclose(f.release()) != 0)
+    {
+        std::cerr << "Failed to close output file" << std::endl;
+    }
 
     std::cout << "Encoding completed succesfully: " << filename << std::endl;
 

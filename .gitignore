@@ -1,2 +1,11 @@
-main
+/build/
+*.o
+*.a
+*.so
+*.dylib
+*.exe
+
+/sandbox/
+
 *.h264
+*.mp4

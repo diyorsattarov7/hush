@@ -1,4 +1,5 @@
 #include <ffmpeg_types.hpp>
+#include <logging.hpp>
 #include <video_encoder.hpp>
 #include <video_muxer.hpp>
 
@@ -51,8 +52,7 @@ int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_mux
 
 int main(int argc, char **argv)
 {
-    spdlog::set_level(spdlog::level::debug);
-    spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v");
+    hush::init_logging();
 
     if (argc != 3)
     {

@@ -10,3 +10,12 @@ BreakBeforeBraces: Allman
 PointerAlignment: Right
 
 IndentCaseLabels: true
+
+ColumnLimit: 100
+
+AlignConsecutiveAssignments:
+  Enabled: true
+  AcrossEmptyLines: false
+  AcrossComments: false
+  AlignCompound: false
+  PadOperators: false

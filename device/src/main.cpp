@@ -1,7 +1,7 @@
-#include <hush/video/ffmpeg_types.hpp>
 #include <hush/logging.hpp>
-#include <hush/video/video_encoder.hpp>
 #include <hush/streaming/video_streamer.hpp>
+#include <hush/video/ffmpeg_types.hpp>
+#include <hush/video/video_encoder.hpp>
 
 #ifdef HUSH_HAS_LIBCAMERA
 #include <hush/camera/camera_capture.hpp>
@@ -12,6 +12,7 @@
 extern "C"
 {
 #include <libavutil/error.h>
+#include <libavutil/mathematics.h>
 }
 
 #include <cerrno>
@@ -20,6 +21,9 @@ extern "C"
 #include <cstring>
 #include <exception>
 #include <iostream>
+#include <limits>
+#include <optional>
+#include <stdexcept>
 #include <string>
 #include <thread>
 
@@ -124,6 +128,7 @@ int main(int argc, char **argv)
         hush::encoder_config config;
         config.codec_name    = argv[1];
         config.global_header = false;
+        config.time_base     = {1, 90000};
 
         hush::video_encoder encoder(config);
         hush::video_streamer streamer;
@@ -187,19 +192,59 @@ int main(int argc, char **argv)
 
         hush::camera_capture capture(capture_config);
         capture.start();
+
+        std::optional<std::uint64_t> first_timestamp_ns;
+        std::optional<std::uint64_t> last_timestamp_ns;
+
+        std::int64_t last_pts = AV_NOPTS_VALUE;
 #else
         const auto frame_interval = std::chrono::duration<double>(1.0 / av_q2d(config.frame_rate));
 
         const auto start_time = std::chrono::steady_clock::now();
+
+        std::int64_t i = 0;
 #endif
 
         spdlog::info("Starting live video stream");
 
-        for (std::int64_t i = 0; streamer.is_open();)
+        while (streamer.is_open())
         {
 #ifdef HUSH_HAS_LIBCAMERA
-            if (!capture.read_frame(frame.get()))
+            std::uint64_t timestamp_ns = 0;
+
+            if (!capture.read_frame(frame.get(), timestamp_ns))
                 continue;
+
+            if (last_timestamp_ns && timestamp_ns <= *last_timestamp_ns)
+            {
+                spdlog::warn("Non-monotonic camera timestamp");
+                continue;
+            }
+
+            if (!first_timestamp_ns)
+                first_timestamp_ns = timestamp_ns;
+
+            const auto elapsed_ns = timestamp_ns - *first_timestamp_ns;
+
+            if (elapsed_ns > static_cast<std::uint64_t>(std::numeric_limits<std::int64_t>::max()))
+            {
+                throw std::runtime_error("Camera timestamp overflow");
+            }
+
+            const auto pts =
+                av_rescale_q(static_cast<std::int64_t>(elapsed_ns), AVRational{1, 1000000000},
+                             encoder.get_codec_context()->time_base);
+
+            if (last_pts != AV_NOPTS_VALUE && pts <= last_pts)
+            {
+                spdlog::warn("Non-monotonic presentation timestamp");
+                continue;
+            }
+
+            frame->pts = pts;
+
+            last_timestamp_ns = timestamp_ns;
+            last_pts          = pts;
 #else
             std::this_thread::sleep_until(start_time + frame_interval * i);
 
@@ -208,7 +253,6 @@ int main(int argc, char **argv)
             if (ret < 0)
             {
                 spdlog::error("Failed to make frame writable: {}", ffmpeg_error(ret));
-
                 return 1;
             }
 
@@ -229,9 +273,10 @@ int main(int argc, char **argv)
                     frame->data[2][y * frame->linesize[2] + x] = 64 + x + i * 5;
                 }
             }
-#endif
 
-            frame->pts = i;
+            frame->pts = av_rescale_q(i, av_inv_q(config.frame_rate),
+                                      encoder.get_codec_context()->time_base);
+#endif
 
             embed_timestamp(frame.get());
 
@@ -240,7 +285,6 @@ int main(int argc, char **argv)
             if (ret < 0)
             {
                 spdlog::error("Failed to send frame: {}", ffmpeg_error(ret));
-
                 return 1;
             }
 
@@ -250,8 +294,11 @@ int main(int argc, char **argv)
             if (ret < 0)
                 return 1;
 
+#ifndef HUSH_HAS_LIBCAMERA
             ++i;
+#endif
         }
+
         spdlog::info("Video stream ended");
 
         streamer.close();

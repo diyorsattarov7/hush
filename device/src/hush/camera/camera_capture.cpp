@@ -462,7 +462,7 @@ struct camera_capture::implementation
         }
     }
 
-    bool read_frame(AVFrame *frame, std::chrono::milliseconds timeout)
+    bool read_frame(AVFrame *frame, std::uint64_t &timestamp_ns, std::chrono::milliseconds timeout)
     {
         if (!frame || frame->format != AV_PIX_FMT_YUV420P || frame->width != config.width ||
             frame->height != config.height)
@@ -503,6 +503,8 @@ struct camera_capture::implementation
             copy_frame(*request, frame);
 
             guard.finish();
+
+            timestamp_ns = buffer->metadata().timestamp;
         }
 
         request->reuse(libcamera::Request::ReuseBuffers);
@@ -526,9 +528,10 @@ void camera_capture::start() { impl_->start(); }
 
 void camera_capture::stop() { impl_->stop(); }
 
-bool camera_capture::read_frame(AVFrame *frame, std::chrono::milliseconds timeout)
+bool camera_capture::read_frame(AVFrame *frame, std::uint64_t &timestamp_ns,
+                                std::chrono::milliseconds timeout)
 {
-    return impl_->read_frame(frame, timeout);
+    return impl_->read_frame(frame, timestamp_ns, timeout);
 }
 
 } // namespace hush

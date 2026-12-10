@@ -4,6 +4,7 @@
 #include <hush/video/ffmpeg_types.hpp>
 
 #include <chrono>
+#include <cstdint>
 #include <memory>
 
 namespace hush
@@ -33,7 +34,7 @@ public:
     void start();
     void stop();
 
-    bool read_frame(AVFrame *frame,
+    bool read_frame(AVFrame *frame, std::uint64_t &timestamp_ns,
                     std::chrono::milliseconds timeout = std::chrono::milliseconds(1000));
 
 private:

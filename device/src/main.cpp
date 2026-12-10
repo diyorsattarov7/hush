@@ -3,6 +3,10 @@
 #include <hush/video_encoder.hpp>
 #include <hush/video_streamer.hpp>
 
+#ifdef HUSH_HAS_LIBCAMERA
+#include <hush/camera/camera_capture.hpp>
+#endif
+
 #include <spdlog/spdlog.h>
 
 extern "C"
@@ -175,14 +179,28 @@ int main(int argc, char **argv)
             return 1;
         }
 
+#ifdef HUSH_HAS_LIBCAMERA
+        hush::camera_config capture_config;
+        capture_config.width      = config.width;
+        capture_config.height     = config.height;
+        capture_config.frame_rate = static_cast<int>(av_q2d(config.frame_rate));
+
+        hush::camera_capture capture(capture_config);
+        capture.start();
+#else
         const auto frame_interval = std::chrono::duration<double>(1.0 / av_q2d(config.frame_rate));
 
         const auto start_time = std::chrono::steady_clock::now();
+#endif
 
         spdlog::info("Starting live video stream");
 
-        for (int64_t i = 0; streamer.is_open(); i++)
+        for (std::int64_t i = 0; streamer.is_open();)
         {
+#ifdef HUSH_HAS_LIBCAMERA
+            if (!capture.read_frame(frame.get()))
+                continue;
+#else
             std::this_thread::sleep_until(start_time + frame_interval * i);
 
             ret = av_frame_make_writable(frame.get());
@@ -190,6 +208,7 @@ int main(int argc, char **argv)
             if (ret < 0)
             {
                 spdlog::error("Failed to make frame writable: {}", ffmpeg_error(ret));
+
                 return 1;
             }
 
@@ -206,9 +225,11 @@ int main(int argc, char **argv)
                 for (int x = 0; x < frame->width / 2; x++)
                 {
                     frame->data[1][y * frame->linesize[1] + x] = 128 + y + i * 2;
+
                     frame->data[2][y * frame->linesize[2] + x] = 64 + x + i * 5;
                 }
             }
+#endif
 
             frame->pts = i;
 
@@ -219,6 +240,7 @@ int main(int argc, char **argv)
             if (ret < 0)
             {
                 spdlog::error("Failed to send frame: {}", ffmpeg_error(ret));
+
                 return 1;
             }
 
@@ -227,8 +249,9 @@ int main(int argc, char **argv)
 
             if (ret < 0)
                 return 1;
-        }
 
+            ++i;
+        }
         spdlog::info("Video stream ended");
 
         streamer.close();

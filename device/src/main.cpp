@@ -1,12 +1,12 @@
-#include "ffmpeg_types.hpp"
-#include "video_encoder.hpp"
+#include <ffmpeg_types.hpp>
+#include <video_encoder.hpp>
+#include <video_muxer.hpp>
 
 #include <cerrno>
-#include <cstdio>
 #include <exception>
 #include <iostream>
 
-int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, FILE *f)
+int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_muxer &muxer)
 {
     while (true)
     {
@@ -21,16 +21,13 @@ int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, FILE *f)
             return ret;
         }
 
-        const auto size = static_cast<std::size_t>(pkt->size);
+        ret = muxer.write_packet(pkt);
 
-        if (std::fwrite(pkt->data, 1, size, f) != size)
+        if (ret < 0)
         {
-            std::cerr << "Failed to write packet" << std::endl;
-            av_packet_unref(pkt);
-            return AVERROR(EIO);
+            std::cerr << "Failed to mux packet: " << ret << std::endl;
+            return ret;
         }
-
-        av_packet_unref(pkt);
     }
 
     return 0;
@@ -40,8 +37,7 @@ int main(int argc, char **argv)
 {
     if (argc != 3)
     {
-        std::cerr << "Usage: " << argv[0] << " <filename> <encoder>"
-                  << std::endl;
+        std::cerr << "Usage: " << argv[0] << " <filename> <encoder>" << std::endl;
         return 1;
     }
 
@@ -50,9 +46,19 @@ int main(int argc, char **argv)
     try
     {
         hush::encoder_config config;
-        config.codec_name = argv[2];
+        config.codec_name    = argv[2];
+        config.global_header = true;
 
         hush::video_encoder encoder(config);
+        hush::video_muxer muxer(filename, encoder.get_codec_context());
+
+        int ret = muxer.write_header();
+
+        if (ret < 0)
+        {
+            std::cerr << "Failed to write container header: " << ret << std::endl;
+            return 1;
+        }
 
         hush::frame_ptr frame(av_frame_alloc());
         hush::packet_ptr pkt(av_packet_alloc());
@@ -67,19 +73,11 @@ int main(int argc, char **argv)
         frame->width  = config.width;
         frame->height = config.height;
 
-        int ret = av_frame_get_buffer(frame.get(), 0);
+        ret = av_frame_get_buffer(frame.get(), 0);
 
         if (ret < 0)
         {
             std::cerr << "Failed to allocate frame buffer" << std::endl;
-            return 1;
-        }
-
-        hush::file_ptr f(std::fopen(filename, "wb"));
-
-        if (!f)
-        {
-            std::cerr << "Failed to open output file" << std::endl;
             return 1;
         }
 
@@ -103,8 +101,7 @@ int main(int argc, char **argv)
             {
                 for (int x = 0; x < frame->width / 2; x++)
                 {
-                    frame->data[1][y * frame->linesize[1] + x] =
-                        128 + y + i * 2;
+                    frame->data[1][y * frame->linesize[1] + x] = 128 + y + i * 2;
 
                     frame->data[2][y * frame->linesize[2] + x] = 64 + x + i * 5;
                 }
@@ -120,7 +117,7 @@ int main(int argc, char **argv)
                 return 1;
             }
 
-            ret = receive_packets(encoder, pkt.get(), f.get());
+            ret = receive_packets(encoder, pkt.get(), muxer);
 
             if (ret < 0)
                 return 1;
@@ -134,19 +131,20 @@ int main(int argc, char **argv)
             return 1;
         }
 
-        ret = receive_packets(encoder, pkt.get(), f.get());
+        ret = receive_packets(encoder, pkt.get(), muxer);
 
         if (ret < 0)
             return 1;
 
-        if (std::fclose(f.release()) != 0)
+        ret = muxer.finalize();
+
+        if (ret < 0)
         {
-            std::cerr << "Failed to close output file" << std::endl;
+            std::cerr << "Failed to finalize counter: " << ret << std::endl;
             return 1;
         }
 
-        std::cout << "Encoding completed successfully: " << filename
-                  << std::endl;
+        std::cout << "Encoding completed successfully: " << filename << std::endl;
     }
     catch (const std::exception &e)
     {

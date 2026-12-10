@@ -1,6 +1,10 @@
 #include <video_encoder.hpp>
 
+extern "C"
+{
+#include <libavcodec/avcodec.h>
 #include <libavcodec/codec.h>
+}
 
 #include <stdexcept>
 
@@ -8,8 +12,7 @@ namespace hush
 {
 video_encoder::video_encoder(const encoder_config &config)
 {
-    const AVCodec *codec =
-        avcodec_find_encoder_by_name(config.codec_name.data());
+    const AVCodec *codec = avcodec_find_encoder_by_name(config.codec_name.data());
 
     if (!codec)
         throw std::runtime_error("Encoder not found");
@@ -27,6 +30,9 @@ video_encoder::video_encoder(const encoder_config &config)
     codec_context_->pix_fmt      = config.pixel_format;
     codec_context_->max_b_frames = config.max_b_frames;
 
+    if (config.global_header)
+        codec_context_->flags |= AV_CODEC_FLAG_GLOBAL_HEADER;
+
     int ret = avcodec_open2(codec_context_.get(), codec, nullptr);
 
     if (ret < 0)
@@ -37,6 +43,8 @@ video_encoder::video_encoder(const encoder_config &config)
     if (!packet_)
         throw std::runtime_error("Failed to allocate packet");
 }
+
+const AVCodecContext *video_encoder::get_codec_context() { return codec_context_.get(); }
 
 int video_encoder::send_frame(const AVFrame *frame)
 {

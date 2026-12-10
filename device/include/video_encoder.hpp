@@ -19,12 +19,15 @@ struct encoder_config
     AVRational time_base       = {1, 30};
     AVPixelFormat pixel_format = AV_PIX_FMT_YUV420P;
     int max_b_frames           = 0;
+    bool global_header         = false;
 };
 
 class video_encoder
 {
 public:
     explicit video_encoder(const encoder_config &config);
+
+    const AVCodecContext *get_codec_context();
 
     int send_frame(const AVFrame *frame);
     int receive_packet(AVPacket *packet);

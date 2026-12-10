@@ -15,8 +15,10 @@ extern "C"
 #include <libavutil/mathematics.h>
 }
 
+#include <atomic>
 #include <cerrno>
 #include <chrono>
+#include <csignal>
 #include <cstdint>
 #include <cstring>
 #include <exception>
@@ -26,6 +28,15 @@ extern "C"
 #include <stdexcept>
 #include <string>
 #include <thread>
+
+namespace
+{
+
+std::atomic<bool> shutdown_requested{false};
+
+static_assert(std::atomic<bool>::is_always_lock_free);
+
+void handle_signal(int) noexcept { shutdown_requested.store(true, std::memory_order_relaxed); }
 
 std::string ffmpeg_error(int ret)
 {
@@ -110,10 +121,18 @@ void embed_timestamp(AVFrame *frame)
         }
     }
 }
+} // namespace
 
 int main(int argc, char **argv)
 {
     hush::init_logging();
+
+    if (std::signal(SIGINT, handle_signal) == SIG_ERR ||
+        std::signal(SIGTERM, handle_signal) == SIG_ERR)
+    {
+        spdlog::error("Failed to register signal handlers");
+        return 1;
+    }
 
     if (argc != 2)
     {
@@ -140,6 +159,12 @@ int main(int argc, char **argv)
 
         std::string sdp = read_sdp();
 
+        if (shutdown_requested.load(std::memory_order_relaxed))
+        {
+            spdlog::info("Shutdown requested during SDP input");
+            return 0;
+        }
+
         if (sdp.empty())
         {
             spdlog::error("Empty SDP answer");
@@ -152,7 +177,7 @@ int main(int argc, char **argv)
 
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
 
-        while (!streamer.is_open())
+        while (!shutdown_requested.load(std::memory_order_relaxed) && !streamer.is_open())
         {
             if (std::chrono::steady_clock::now() >= deadline)
             {
@@ -161,6 +186,13 @@ int main(int argc, char **argv)
             }
 
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+
+        if (shutdown_requested.load(std::memory_order_relaxed))
+        {
+            spdlog::info("Shutdown requested during connection setup");
+            streamer.close();
+            return 0;
         }
 
         hush::frame_ptr frame(av_frame_alloc());
@@ -207,13 +239,16 @@ int main(int argc, char **argv)
 
         spdlog::info("Starting live video stream");
 
-        while (streamer.is_open())
+        while (!shutdown_requested.load(std::memory_order_relaxed) && streamer.is_open())
         {
 #ifdef HUSH_HAS_LIBCAMERA
             std::uint64_t timestamp_ns = 0;
 
             if (!capture.read_frame(frame.get(), timestamp_ns))
                 continue;
+
+            if (shutdown_requested.load(std::memory_order_relaxed))
+                break;
 
             if (last_timestamp_ns && timestamp_ns <= *last_timestamp_ns)
             {
@@ -277,6 +312,8 @@ int main(int argc, char **argv)
             frame->pts = av_rescale_q(i, av_inv_q(config.frame_rate),
                                       encoder.get_codec_context()->time_base);
 #endif
+            if (shutdown_requested.load(std::memory_order_relaxed))
+                break;
 
             embed_timestamp(frame.get());
 
@@ -298,6 +335,13 @@ int main(int argc, char **argv)
             ++i;
 #endif
         }
+
+        if (shutdown_requested.load(std::memory_order_relaxed))
+            spdlog::info("Shutdown requested");
+
+#ifdef HUSH_HAS_LIBCAMERA
+        capture.stop();
+#endif
 
         spdlog::info("Video stream ended");
 

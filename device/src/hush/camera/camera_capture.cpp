@@ -191,6 +191,7 @@ struct camera_capture::implementation
     std::mutex mutex;
     std::condition_variable condition;
     std::vector<libcamera::Request *> completed;
+    std::uint64_t dropped_frames = 0;
 
     camera_config config;
 
@@ -462,6 +463,14 @@ struct camera_capture::implementation
         }
     }
 
+    void requeue_request(libcamera::Request *request)
+    {
+        request->reuse(libcamera::Request::ReuseBuffers);
+
+        if (camera->queueRequest(request) < 0)
+            throw std::runtime_error("Failed to requeue capture request");
+    }
+
     bool read_frame(AVFrame *frame, std::uint64_t &timestamp_ns, std::chrono::milliseconds timeout)
     {
         if (!frame || frame->format != AV_PIX_FMT_YUV420P || frame->width != config.width ||
@@ -470,7 +479,7 @@ struct camera_capture::implementation
             throw std::invalid_argument("Incompatible destination frame");
         }
 
-        libcamera::Request *request = nullptr;
+        std::vector<libcamera::Request *> pending;
 
         {
             std::unique_lock lock(mutex);
@@ -484,35 +493,73 @@ struct camera_capture::implementation
             if (!running)
                 return false;
 
-            request = completed.front();
-            completed.erase(completed.begin());
+            pending.assign(completed.begin(), completed.end());
+            completed.clear();
         }
 
-        const auto *buffer = request->findBuffer(stream);
+        libcamera::Request *selected                  = nullptr;
+        const libcamera::FrameBuffer *selected_buffer = nullptr;
 
-        const bool valid = request->status() == libcamera::Request::RequestComplete && buffer &&
-                           buffer->metadata().status == libcamera::FrameMetadata::FrameSuccess;
-
-        if (valid)
+        for (auto *request : pending)
         {
-            if (av_frame_make_writable(frame) < 0)
-                throw std::runtime_error("Failed to make destination frame writable");
+            const auto *buffer = request->findBuffer(stream);
 
-            dma_buffer_read_guard guard(*buffer);
+            const bool valid = request->status() == libcamera::Request::RequestComplete && buffer &&
+                               buffer->metadata().status == libcamera::FrameMetadata::FrameSuccess;
 
-            copy_frame(*request, frame);
+            if (!valid)
+                continue;
 
-            guard.finish();
-
-            timestamp_ns = buffer->metadata().timestamp;
+            if (!selected_buffer ||
+                buffer->metadata().timestamp > selected_buffer->metadata().timestamp)
+            {
+                selected        = request;
+                selected_buffer = buffer;
+            }
         }
 
-        request->reuse(libcamera::Request::ReuseBuffers);
+        std::uint64_t discarded = 0;
 
-        if (camera->queueRequest(request) < 0)
-            throw std::runtime_error("Failed to requeue capture request");
+        for (auto *request : pending)
+        {
+            if (request == selected)
+                continue;
 
-        return valid;
+            const auto *buffer = request->findBuffer(stream);
+
+            if (request->status() == libcamera::Request::RequestComplete && buffer &&
+                buffer->metadata().status == libcamera::FrameMetadata::FrameSuccess)
+            {
+                ++discarded;
+            }
+
+            requeue_request(request);
+        }
+
+        if (discarded > 0)
+        {
+            dropped_frames += discarded;
+
+            spdlog::debug("Discarded {} stale camera frames (total={})", discarded, dropped_frames);
+        }
+
+        if (!selected)
+            return false;
+
+        if (av_frame_make_writable(frame) < 0)
+            throw std::runtime_error("Failed to make destination frame writable");
+
+        dma_buffer_read_guard guard(*selected_buffer);
+
+        copy_frame(*selected, frame);
+
+        guard.finish();
+
+        timestamp_ns = selected_buffer->metadata().timestamp;
+
+        requeue_request(selected);
+
+        return true;
     }
 };
 

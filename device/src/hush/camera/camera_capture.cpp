@@ -5,17 +5,21 @@
 #include <libcamera/libcamera.h>
 #include <spdlog/spdlog.h>
 
+#include <linux/dma-buf.h>
+#include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <unistd.h>
 
 #include <algorithm>
 #include <array>
+#include <cerrno>
 #include <condition_variable>
 #include <cstdint>
 #include <cstring>
 #include <mutex>
 #include <stdexcept>
 #include <string>
+#include <system_error>
 #include <vector>
 
 namespace hush
@@ -23,6 +27,99 @@ namespace hush
 
 namespace
 {
+
+class dma_buffer_read_guard
+{
+public:
+    explicit dma_buffer_read_guard(const libcamera::FrameBuffer &buffer)
+    {
+        const auto planes = buffer.planes();
+
+        descriptors_.reserve(planes.size());
+
+        try
+        {
+            for (const auto &plane : planes)
+            {
+                const int fd = plane.fd.get();
+
+                if (fd < 0)
+                    throw std::runtime_error("Invalid DMA buffer descriptor");
+
+                if (std::find(descriptors_.begin(), descriptors_.end(), fd) != descriptors_.end())
+                {
+                    continue;
+                }
+
+                const auto error = synchronize(fd, DMA_BUF_SYNC_START | DMA_BUF_SYNC_READ);
+
+                if (error)
+                    throw std::system_error(error, "Failed to begin DMA buffer access");
+
+                descriptors_.push_back(fd);
+            }
+        }
+        catch (...)
+        {
+            release();
+            throw;
+        }
+    }
+
+    ~dma_buffer_read_guard() noexcept { release(); }
+
+    dma_buffer_read_guard(const dma_buffer_read_guard &)            = delete;
+    dma_buffer_read_guard &operator=(const dma_buffer_read_guard &) = delete;
+
+    dma_buffer_read_guard(dma_buffer_read_guard &&)            = delete;
+    dma_buffer_read_guard &operator=(dma_buffer_read_guard &&) = delete;
+
+    void finish()
+    {
+        const auto error = release();
+
+        if (error)
+            throw std::system_error(error, "Failed to end DMA buffer access");
+    }
+
+private:
+    static std::error_code synchronize(int fd, std::uint64_t flags) noexcept
+    {
+        dma_buf_sync sync{};
+        sync.flags = flags;
+
+        int result;
+
+        do
+        {
+            result = ioctl(fd, DMA_BUF_IOCTL_SYNC, &sync);
+        } while (result < 0 && (errno == EINTR || errno == EAGAIN));
+
+        if (result < 0)
+            return {errno, std::generic_category()};
+
+        return {};
+    }
+
+    std::error_code release() noexcept
+    {
+        std::error_code first_error;
+
+        for (auto it = descriptors_.rbegin(); it != descriptors_.rend(); ++it)
+        {
+            const auto error = synchronize(*it, DMA_BUF_SYNC_END | DMA_BUF_SYNC_READ);
+
+            if (error && !first_error)
+                first_error = error;
+        }
+
+        descriptors_.clear();
+
+        return first_error;
+    }
+
+    std::vector<int> descriptors_;
+};
 
 class mapped_plane
 {
@@ -401,7 +498,11 @@ struct camera_capture::implementation
             if (av_frame_make_writable(frame) < 0)
                 throw std::runtime_error("Failed to make destination frame writable");
 
+            dma_buffer_read_guard guard(*buffer);
+
             copy_frame(*request, frame);
+
+            guard.finish();
         }
 
         request->reuse(libcamera::Request::ReuseBuffers);

@@ -27,6 +27,7 @@ extern "C"
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <string_view>
 #include <thread>
 
 namespace
@@ -134,13 +135,17 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    if (argc != 2)
+    if (argc < 2 || argc > 3 || (argc == 3 && std::string_view(argv[2]) != "--measure-latency"))
     {
-        spdlog::error("Usage: {} <encoder>", argv[0]);
+        spdlog::error("Usage: {} <encoder> [--measure-latency]", argv[0]);
         return 1;
     }
 
+    const bool measure_latency = argc == 3;
+
     spdlog::info("Starting hush-device");
+
+    spdlog::info("Latency instrumentation: {}", measure_latency ? "enabled" : "disabled");
 
     try
     {
@@ -315,7 +320,8 @@ int main(int argc, char **argv)
             if (shutdown_requested.load(std::memory_order_relaxed))
                 break;
 
-            embed_timestamp(frame.get());
+            if (measure_latency)
+                embed_timestamp(frame.get());
 
             ret = encoder.send_frame(frame.get());
 

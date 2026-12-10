@@ -1,7 +1,7 @@
 #include <ffmpeg_types.hpp>
 #include <logging.hpp>
 #include <video_encoder.hpp>
-#include <video_muxer.hpp>
+#include <video_streamer.hpp>
 
 #include <spdlog/spdlog.h>
 
@@ -11,8 +11,11 @@ extern "C"
 }
 
 #include <cerrno>
+#include <chrono>
 #include <exception>
+#include <iostream>
 #include <string>
+#include <thread>
 
 std::string ffmpeg_error(int ret)
 {
@@ -23,7 +26,8 @@ std::string ffmpeg_error(int ret)
     return error;
 }
 
-int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_muxer &muxer)
+int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_streamer &streamer,
+                    AVRational time_base)
 {
     while (true)
     {
@@ -38,47 +42,79 @@ int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_mux
             return ret;
         }
 
-        ret = muxer.write_packet(pkt);
+        streamer.send_packet(pkt, time_base);
 
-        if (ret < 0)
-        {
-            spdlog::error("Failed to mux packet: {}", ffmpeg_error(ret));
-            return ret;
-        }
+        av_packet_unref(pkt);
     }
 
     return 0;
+}
+
+std::string read_sdp()
+{
+    std::string sdp;
+    std::string line;
+
+    while (std::getline(std::cin, line))
+    {
+        if (line.empty() || line == "\r")
+            break;
+
+        sdp += line + "\n";
+    }
+
+    return sdp;
 }
 
 int main(int argc, char **argv)
 {
     hush::init_logging();
 
-    if (argc != 3)
+    if (argc != 2)
     {
-        spdlog::error("Usage: {} <filename> <encoder>", argv[0]);
+        spdlog::error("Usage: {} <encoder>", argv[0]);
         return 1;
     }
-
-    const char *filename = argv[1];
 
     spdlog::info("Starting hush-device");
 
     try
     {
         hush::encoder_config config;
-        config.codec_name    = argv[2];
-        config.global_header = true;
+        config.codec_name    = argv[1];
+        config.global_header = false;
 
         hush::video_encoder encoder(config);
-        hush::video_muxer muxer(filename, encoder.get_codec_context());
+        hush::video_streamer streamer;
 
-        int ret = muxer.write_header();
+        streamer.start();
 
-        if (ret < 0)
+        spdlog::info("Waiting for SDP answer");
+        spdlog::info("Paste the answer followed by an empty line");
+
+        std::string sdp = read_sdp();
+
+        if (sdp.empty())
         {
-            spdlog::error("Failed to write container header: {}", ffmpeg_error(ret));
+            spdlog::error("Empty SDP answer");
             return 1;
+        }
+
+        streamer.set_remote_description(sdp);
+
+        spdlog::info("Waiting for video track to open");
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+
+        while (!streamer.is_open())
+        {
+            if (std::chrono::steady_clock::now() >= deadline)
+            {
+                spdlog::error("Connection timed out");
+                return 1;
+            }
+
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }
 
         hush::frame_ptr frame(av_frame_alloc());
@@ -94,7 +130,7 @@ int main(int argc, char **argv)
         frame->width  = config.width;
         frame->height = config.height;
 
-        ret = av_frame_get_buffer(frame.get(), 0);
+        int ret = av_frame_get_buffer(frame.get(), 0);
 
         if (ret < 0)
         {
@@ -102,12 +138,16 @@ int main(int argc, char **argv)
             return 1;
         }
 
-        constexpr int frame_count = 300;
+        const auto frame_interval = std::chrono::duration<double>(1.0 / av_q2d(config.frame_rate));
 
-        spdlog::info("Encoding {} synthetic frames", frame_count);
+        const auto start_time = std::chrono::steady_clock::now();
 
-        for (int i = 0; i < frame_count; i++)
+        spdlog::info("Starting live video stream");
+
+        for (int64_t i = 0; streamer.is_open(); i++)
         {
+            std::this_thread::sleep_until(start_time + frame_interval * i);
+
             ret = av_frame_make_writable(frame.get());
 
             if (ret < 0)
@@ -143,34 +183,16 @@ int main(int argc, char **argv)
                 return 1;
             }
 
-            ret = receive_packets(encoder, pkt.get(), muxer);
+            ret = receive_packets(encoder, pkt.get(), streamer,
+                                  encoder.get_codec_context()->time_base);
 
             if (ret < 0)
                 return 1;
         }
 
-        ret = encoder.flush();
+        spdlog::info("Video stream ended");
 
-        if (ret < 0)
-        {
-            spdlog::error("Failed to flush encoder: {}", ffmpeg_error(ret));
-            return 1;
-        }
-
-        ret = receive_packets(encoder, pkt.get(), muxer);
-
-        if (ret < 0)
-            return 1;
-
-        ret = muxer.finalize();
-
-        if (ret < 0)
-        {
-            spdlog::error("Failed to finalize container: {}", ffmpeg_error(ret));
-            return 1;
-        }
-
-        spdlog::info("Encoding completed successfully: {}", filename);
+        streamer.close();
     }
     catch (const std::exception &e)
     {

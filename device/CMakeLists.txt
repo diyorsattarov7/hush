@@ -10,9 +10,9 @@ pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
 add_executable(hush-device
     src/main.cpp
     src/hush/logging.cpp
-    src/hush/video_encoder.cpp
-    src/hush/video_muxer.cpp
-    src/hush/video_streamer.cpp
+    src/hush/video/video_encoder.cpp
+    src/hush/video/video_muxer.cpp
+    src/hush/streaming/video_streamer.cpp
 )
 
 target_include_directories(hush-device PRIVATE include)

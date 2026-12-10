@@ -1,4 +1,4 @@
-#include <hush/video_muxer.hpp>
+#include <hush/video/video_muxer.hpp>
 
 #include <spdlog/spdlog.h>
 

@@ -1,7 +1,7 @@
 #ifndef HUSH_VIDEO_ENCODER_HPP
 #define HUSH_VIDEO_ENCODER_HPP
 
-#include <hush/ffmpeg_types.hpp>
+#include <hush/video/ffmpeg_types.hpp>
 
 #include <cstdint>
 #include <string>

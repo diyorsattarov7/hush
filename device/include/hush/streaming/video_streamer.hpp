@@ -1,7 +1,7 @@
 #ifndef HUSH_VIDEO_STREAMER_HPP
 #define HUSH_VIDEO_STREAMER_HPP
 
-#include <hush/ffmpeg_types.hpp>
+#include <hush/video/ffmpeg_types.hpp>
 #include <rtc/rtc.hpp>
 
 #include <memory>

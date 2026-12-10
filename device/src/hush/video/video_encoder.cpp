@@ -1,4 +1,4 @@
-#include <hush/video_encoder.hpp>
+#include <hush/video/video_encoder.hpp>
 
 #include <spdlog/spdlog.h>
 

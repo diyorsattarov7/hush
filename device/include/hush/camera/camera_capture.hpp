@@ -1,7 +1,7 @@
 #ifndef HUSH_CAMERA_CAPTURE_HPP
 #define HUSH_CAMERA_CAPTURE_HPP
 
-#include <hush/ffmpeg_types.hpp>
+#include <hush/video/ffmpeg_types.hpp>
 
 #include <chrono>
 #include <memory>

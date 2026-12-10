@@ -1,7 +1,7 @@
-#include <hush/ffmpeg_types.hpp>
+#include <hush/video/ffmpeg_types.hpp>
 #include <hush/logging.hpp>
-#include <hush/video_encoder.hpp>
-#include <hush/video_streamer.hpp>
+#include <hush/video/video_encoder.hpp>
+#include <hush/streaming/video_streamer.hpp>
 
 #ifdef HUSH_HAS_LIBCAMERA
 #include <hush/camera/camera_capture.hpp>

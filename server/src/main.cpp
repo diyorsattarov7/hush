@@ -1,3 +1,6 @@
+#include <hush/websocket/websocket_hub.hpp>
+#include <hush/websocket/websocket_routes.hpp>
+
 #include <beauty/beauty.hpp>
 
 #include <spdlog/logger.h>
@@ -32,9 +35,12 @@ int main()
         spdlog::info("Starting hush-server");
 
         beauty::application app;
+        websocket_hub hub;
         beauty::server server(app);
 
         server.concurrency(4);
+
+        add_websocket_routes(server, hub);
 
         server.add_route("/api/health")
             .get(

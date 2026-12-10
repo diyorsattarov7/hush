@@ -1,5 +1,7 @@
 add_executable(hush-server
     src/main.cpp
+    src/hush/websocket/websocket_hub.cpp
+    src/hush/websocket/websocket_routes.cpp
 )
 
 target_include_directories(hush-server PRIVATE

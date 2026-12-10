@@ -11,3 +11,7 @@
 *.mp4
 
 compile_commands.json
+
+.DS_Store
+
+/logs/

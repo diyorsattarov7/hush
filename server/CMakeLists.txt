@@ -1,0 +1,19 @@
+add_executable(hush-server
+    src/main.cpp
+)
+
+target_include_directories(hush-server PRIVATE
+    include
+)
+
+target_compile_options(hush-server PRIVATE
+    -O2
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(hush-server PRIVATE
+    beauty::beauty
+    spdlog::spdlog
+    Boost::json
+)

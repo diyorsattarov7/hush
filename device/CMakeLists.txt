@@ -1,6 +1,5 @@
 find_package(PkgConfig REQUIRED)
 find_package(LibDataChannel CONFIG REQUIRED)
-find_package(spdlog CONFIG REQUIRED)
 
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavcodec

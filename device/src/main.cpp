@@ -12,6 +12,8 @@ extern "C"
 
 #include <cerrno>
 #include <chrono>
+#include <cstdint>
+#include <cstring>
 #include <exception>
 #include <iostream>
 #include <string>
@@ -64,6 +66,41 @@ std::string read_sdp()
     }
 
     return sdp;
+}
+
+void embed_timestamp(AVFrame *frame)
+{
+    constexpr int block_size = 16;
+    constexpr int bit_count  = 48;
+    constexpr int origin_x   = 16;
+    constexpr int origin_y   = 16;
+
+    const auto now = std::chrono::system_clock::now();
+
+    const auto timestamp = static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count());
+
+    for (int bit = 0; bit < bit_count; bit++)
+    {
+        const bool value = (timestamp >> (bit_count - 1 - bit)) & 1ULL;
+
+        const int block_x = origin_x + bit * block_size;
+
+        for (int y = origin_y; y < origin_y + block_size; y++)
+        {
+            std::memset(frame->data[0] + y * frame->linesize[0] + block_x, value ? 235 : 16,
+                        block_size);
+        }
+    }
+
+    for (int plane = 1; plane <= 2; plane++)
+    {
+        for (int y = origin_y / 2; y < (origin_y + block_size) / 2; y++)
+        {
+            std::memset(frame->data[plane] + y * frame->linesize[plane] + origin_x / 2, 128,
+                        bit_count * block_size / 2);
+        }
+    }
 }
 
 int main(int argc, char **argv)
@@ -174,6 +211,8 @@ int main(int argc, char **argv)
             }
 
             frame->pts = i;
+
+            embed_timestamp(frame.get());
 
             ret = encoder.send_frame(frame.get());
 

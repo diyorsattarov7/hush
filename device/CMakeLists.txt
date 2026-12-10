@@ -28,3 +28,21 @@ target_link_libraries(hush-device PRIVATE
     LibDataChannel::LibDataChannel
     spdlog::spdlog
 )
+
+if(HUSH_ENABLE_LIBCAMERA)
+    pkg_check_modules(LIBCAMERA REQUIRED IMPORTED_TARGET
+        libcamera
+    )
+
+    target_sources(hush-device PRIVATE
+        src/hush/camera/camera_capture.cpp
+    )
+
+    target_link_libraries(hush-device PRIVATE
+        PkgConfig::LIBCAMERA
+    )
+
+    target_compile_definitions(hush-device PRIVATE
+        HUSH_HAS_LIBCAMERA=1
+    )
+endif()

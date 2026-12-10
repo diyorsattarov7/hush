@@ -9,3 +9,5 @@
 
 *.h264
 *.mp4
+
+compile_commands.json

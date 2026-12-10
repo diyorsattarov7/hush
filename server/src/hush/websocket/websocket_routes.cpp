@@ -1,7 +1,5 @@
 #include <hush/websocket/websocket_routes.hpp>
 
-#include <spdlog/spdlog.h>
-
 #include <cstddef>
 #include <string_view>
 #include <utility>
@@ -9,42 +7,23 @@
 namespace hush
 {
 
-void add_websocket_routes(beauty::server &server, websocket_hub &hub)
+void add_websocket_routes(beauty::server &server, signaling_handler &signaling)
 {
     beauty::ws_handler handler;
 
-    handler.on_connect = [&hub](const beauty::ws_context &ctx)
-    {
-        if (!hub.add(ctx))
-        {
-            spdlog::error("Failed to register WebSocket: {}", ctx.uuid);
-            return;
-        }
+    handler.on_connect = [&signaling](const beauty::ws_context &ctx) { signaling.on_connect(ctx); };
 
-        spdlog::info("WebSocket connected: {} ({} clients)", ctx.uuid, hub.size());
-
-        hub.send(ctx.uuid, R"({"type":"connected"})");
-    };
-
-    handler.on_receive =
-        [&hub](const beauty::ws_context &ctx, const char *data, std::size_t size, bool is_text)
+    handler.on_receive = [&signaling](const beauty::ws_context &ctx, const char *data,
+                                      std::size_t size, bool is_text)
     {
         if (!is_text)
             return;
 
-        std::string_view message(data, size);
-
-        spdlog::debug("WebSocket received {} bytes from {}", size, ctx.uuid);
-
-        hub.send(ctx.uuid, message);
+        signaling.on_receive(ctx, std::string_view(data, size));
     };
 
-    handler.on_disconnect = [&hub](const beauty::ws_context &ctx)
-    {
-        hub.remove(ctx);
-
-        spdlog::info("WebSocket disconnected: {} ({} clients)", ctx.uuid, hub.size());
-    };
+    handler.on_disconnect = [&signaling](const beauty::ws_context &ctx)
+    { signaling.on_disconnect(ctx); };
 
     server.add_route("/api/ws").ws(std::move(handler));
 }

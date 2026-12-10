@@ -1,4 +1,5 @@
 #include <hush/devices/device_registry.hpp>
+#include <hush/signaling/signaling_handler.hpp>
 #include <hush/streaming/stream_manager.hpp>
 #include <hush/websocket/websocket_hub.hpp>
 #include <hush/websocket/websocket_routes.hpp>
@@ -42,11 +43,13 @@ int main()
         hush::device_registry devices;
         hush::stream_manager streams;
 
+        hush::signaling_handler signaling(hub, devices, streams);
+
         beauty::server server(app);
 
         server.concurrency(4);
 
-        hush::add_websocket_routes(server, hub);
+        hush::add_websocket_routes(server, signaling);
 
         server.add_route("/api/health")
             .get(

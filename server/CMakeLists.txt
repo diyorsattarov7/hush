@@ -1,9 +1,10 @@
 add_executable(hush-server
     src/main.cpp
     src/hush/devices/device_registry.cpp
+    src/hush/signaling/signaling_handler.cpp
+    src/hush/streaming/stream_manager.cpp
     src/hush/websocket/websocket_hub.cpp
     src/hush/websocket/websocket_routes.cpp
-    src/hush/streaming/stream_manager.cpp
 )
 
 target_include_directories(hush-server PRIVATE

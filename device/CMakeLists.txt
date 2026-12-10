@@ -12,6 +12,7 @@ add_executable(hush-device
     src/main.cpp
     src/video_encoder.cpp
     src/video_muxer.cpp
+    src/video_streamer.cpp
 )
 
 target_include_directories(hush-device PRIVATE include)

@@ -1,4 +1,4 @@
-#include <logging.hpp>
+#include <hush/logging.hpp>
 
 #include <rtc/rtc.hpp>
 #include <spdlog/spdlog.h>

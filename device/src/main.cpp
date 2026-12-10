@@ -1,7 +1,7 @@
-#include <ffmpeg_types.hpp>
-#include <logging.hpp>
-#include <video_encoder.hpp>
-#include <video_streamer.hpp>
+#include <hush/ffmpeg_types.hpp>
+#include <hush/logging.hpp>
+#include <hush/video_encoder.hpp>
+#include <hush/video_streamer.hpp>
 
 #include <spdlog/spdlog.h>
 

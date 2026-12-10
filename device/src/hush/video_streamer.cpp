@@ -1,4 +1,4 @@
-#include <video_streamer.hpp>
+#include <hush/video_streamer.hpp>
 
 #include <spdlog/spdlog.h>
 

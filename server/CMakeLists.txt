@@ -3,6 +3,7 @@ add_executable(hush-server
     src/hush/devices/device_registry.cpp
     src/hush/websocket/websocket_hub.cpp
     src/hush/websocket/websocket_routes.cpp
+    src/hush/streaming/stream_manager.cpp
 )
 
 target_include_directories(hush-server PRIVATE

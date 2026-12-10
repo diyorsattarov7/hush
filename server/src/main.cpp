@@ -1,4 +1,5 @@
 #include <hush/devices/device_registry.hpp>
+#include <hush/streaming/stream_manager.hpp>
 #include <hush/websocket/websocket_hub.hpp>
 #include <hush/websocket/websocket_routes.hpp>
 
@@ -39,6 +40,7 @@ int main()
 
         hush::websocket_hub hub;
         hush::device_registry devices;
+        hush::stream_manager streams;
 
         beauty::server server(app);
 

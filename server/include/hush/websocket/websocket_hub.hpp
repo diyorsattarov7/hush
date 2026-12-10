@@ -16,23 +16,26 @@ namespace beauty
 class websocket_session;
 }
 
+namespace hush
+{
+
 class websocket_hub
 {
 public:
-	void add(const beauty::ws_context &ctx);
-	void remove(const beauty::ws_context &ctx);
+    bool add(const beauty::ws_context &ctx);
+    void remove(const beauty::ws_context &ctx);
 
-	void send(std::string_view uuid, std::string_view message);
-	void broadcast(std::string_view message);
+    bool send(std::string_view uuid, std::string_view message);
 
-	std::size_t size() const;
+    bool contains(std::string_view uuid) const;
+    std::size_t size() const;
 
 private:
-	mutable std::mutex mutex_;
+    mutable std::mutex mutex_;
 
-	std::unordered_map<std::string,
-			   std::shared_ptr<beauty::websocket_session>>
-		clients_;
+    std::unordered_map<std::string, std::shared_ptr<beauty::websocket_session>> clients_;
 };
+
+} // namespace hush
 
 #endif

@@ -1,52 +1,52 @@
 #include <hush/websocket/websocket_routes.hpp>
 
-#include <beauty/websocket_session.hpp>
-
 #include <spdlog/spdlog.h>
 
-#include <string>
+#include <cstddef>
 #include <string_view>
 #include <utility>
 
+namespace hush
+{
+
 void add_websocket_routes(beauty::server &server, websocket_hub &hub)
 {
-	beauty::ws_handler handler;
+    beauty::ws_handler handler;
 
-	handler.on_connect = [&hub](const beauty::ws_context &ctx) {
-		hub.add(ctx);
-		auto session = ctx.ws_session.lock();
+    handler.on_connect = [&hub](const beauty::ws_context &ctx)
+    {
+        if (!hub.add(ctx))
+        {
+            spdlog::error("Failed to register WebSocket: {}", ctx.uuid);
+            return;
+        }
 
-		spdlog::warn("WebSocket registered: {} session={}", ctx.uuid,
-			     static_cast<const void *>(session.get()));
+        spdlog::info("WebSocket connected: {} ({} clients)", ctx.uuid, hub.size());
 
-		spdlog::info("WebSocket connected: {} ({} clients)", ctx.uuid,
-			     hub.size());
+        hub.send(ctx.uuid, R"({"type":"connected"})");
+    };
 
-		hub.send(ctx.uuid,
-			 R"({"type":"connected","message":"Welcome to Hush"})");
-	};
+    handler.on_receive =
+        [&hub](const beauty::ws_context &ctx, const char *data, std::size_t size, bool is_text)
+    {
+        if (!is_text)
+            return;
 
-	handler.on_receive = [&hub](const beauty::ws_context &ctx,
-				    const char *data, std::size_t size,
-				    bool is_text) {
-		if (!is_text)
-			return;
+        std::string_view message(data, size);
 
-		std::string_view message(data, size);
+        spdlog::debug("WebSocket received {} bytes from {}", size, ctx.uuid);
 
-		spdlog::debug("WebSocket received: {}", message);
+        hub.send(ctx.uuid, message);
+    };
 
-		hub.send(ctx.uuid, message);
-	};
+    handler.on_disconnect = [&hub](const beauty::ws_context &ctx)
+    {
+        hub.remove(ctx);
 
-	handler.on_disconnect = [&hub](const beauty::ws_context &ctx) {
-		spdlog::warn("WebSocket disconnecting: {}", ctx.uuid);
+        spdlog::info("WebSocket disconnected: {} ({} clients)", ctx.uuid, hub.size());
+    };
 
-		hub.remove(ctx);
-
-		spdlog::warn("WebSocket disconnected: {} ({} clients)",
-			     ctx.uuid, hub.size());
-	};
-
-	server.add_route("/api/ws").ws(std::move(handler));
+    server.add_route("/api/ws").ws(std::move(handler));
 }
+
+} // namespace hush

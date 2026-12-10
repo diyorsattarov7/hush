@@ -1,5 +1,6 @@
 add_executable(hush-server
     src/main.cpp
+    src/hush/devices/device_registry.cpp
     src/hush/websocket/websocket_hub.cpp
     src/hush/websocket/websocket_routes.cpp
 )

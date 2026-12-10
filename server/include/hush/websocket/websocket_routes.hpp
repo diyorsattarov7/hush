@@ -5,6 +5,11 @@
 
 #include <beauty/server.hpp>
 
+namespace hush
+{
+
 void add_websocket_routes(beauty::server &server, websocket_hub &hub);
+
+}
 
 #endif

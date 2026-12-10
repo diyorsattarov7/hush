@@ -1,8 +1,11 @@
 #include <video_muxer.hpp>
 
+#include <spdlog/spdlog.h>
+
 extern "C"
 {
 #include <libavcodec/avcodec.h>
+#include <libavutil/error.h>
 }
 
 #include <stdexcept>
@@ -13,13 +16,26 @@ namespace hush
 
 video_muxer::video_muxer(const std::string &filename, const AVCodecContext *codec_context)
 {
+    spdlog::debug("Initializing video muxer: {}", filename);
+
+    if (!codec_context)
+        throw std::invalid_argument("Codec context is null");
+
     AVFormatContext *context = nullptr;
 
-    int ret = avformat_alloc_output_context2(&context, nullptr, nullptr, filename.data());
+    int ret = avformat_alloc_output_context2(&context, nullptr, nullptr, filename.c_str());
 
     format_context_.reset(context);
 
-    if (ret < 0 || !format_context_)
+    if (ret < 0)
+    {
+        char error[AV_ERROR_MAX_STRING_SIZE]{};
+        av_strerror(ret, error, sizeof(error));
+
+        throw std::runtime_error(std::string("Failed to allocate format context: ") + error);
+    }
+
+    if (!format_context_)
         throw std::runtime_error("Failed to allocate format context");
 
     stream_ = avformat_new_stream(format_context_.get(), nullptr);
@@ -30,7 +46,12 @@ video_muxer::video_muxer(const std::string &filename, const AVCodecContext *code
     ret = avcodec_parameters_from_context(stream_->codecpar, codec_context);
 
     if (ret < 0)
-        throw std::runtime_error("Failed to copy codec paramters");
+    {
+        char error[AV_ERROR_MAX_STRING_SIZE]{};
+        av_strerror(ret, error, sizeof(error));
+
+        throw std::runtime_error(std::string("Failed to copy codec parameters: ") + error);
+    }
 
     encoder_time_base_ = codec_context->time_base;
     stream_->time_base = encoder_time_base_;
@@ -44,13 +65,27 @@ video_muxer::video_muxer(const std::string &filename, const AVCodecContext *code
         io_context_.reset(io);
 
         if (ret < 0)
-            throw std::runtime_error("Failed to open output file");
+        {
+            char error[AV_ERROR_MAX_STRING_SIZE]{};
+            av_strerror(ret, error, sizeof(error));
+
+            throw std::runtime_error(std::string("Failed to open output file: ") + error);
+        }
 
         format_context_->pb = io_context_.get();
     }
+
+    spdlog::info("Video muxer initialized: {}", filename);
+    spdlog::debug("Container format: {}", format_context_->oformat->name);
+    spdlog::debug("Video stream index: {}", stream_->index);
 }
 
-int video_muxer::write_header() { return avformat_write_header(format_context_.get(), nullptr); }
+int video_muxer::write_header()
+{
+    spdlog::debug("Writing container header");
+
+    return avformat_write_header(format_context_.get(), nullptr);
+}
 
 int video_muxer::write_packet(AVPacket *packet)
 {
@@ -63,6 +98,8 @@ int video_muxer::write_packet(AVPacket *packet)
 
 int video_muxer::finalize()
 {
+    spdlog::debug("Finalizing video container");
+
     int ret = av_write_trailer(format_context_.get());
 
     int close_ret = 0;
@@ -75,6 +112,9 @@ int video_muxer::finalize()
 
         close_ret = avio_closep(&io);
     }
+
+    if (ret >= 0 && close_ret >= 0)
+        spdlog::info("Video container finalized");
 
     return ret < 0 ? ret : close_ret;
 }

@@ -2,9 +2,25 @@
 #include <video_encoder.hpp>
 #include <video_muxer.hpp>
 
+#include <spdlog/spdlog.h>
+
+extern "C"
+{
+#include <libavutil/error.h>
+}
+
 #include <cerrno>
 #include <exception>
-#include <iostream>
+#include <string>
+
+std::string ffmpeg_error(int ret)
+{
+    char error[AV_ERROR_MAX_STRING_SIZE]{};
+
+    av_strerror(ret, error, sizeof(error));
+
+    return error;
+}
 
 int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_muxer &muxer)
 {
@@ -17,7 +33,7 @@ int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_mux
 
         if (ret < 0)
         {
-            std::cerr << "Failed to receive packet: " << ret << std::endl;
+            spdlog::error("Failed to receive packet: {}", ffmpeg_error(ret));
             return ret;
         }
 
@@ -25,7 +41,7 @@ int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_mux
 
         if (ret < 0)
         {
-            std::cerr << "Failed to mux packet: " << ret << std::endl;
+            spdlog::error("Failed to mux packet: {}", ffmpeg_error(ret));
             return ret;
         }
     }
@@ -35,13 +51,18 @@ int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_mux
 
 int main(int argc, char **argv)
 {
+    spdlog::set_level(spdlog::level::debug);
+    spdlog::set_pattern("[%Y-%m-%d %H:%M:%S.%e] [%^%l%$] %v");
+
     if (argc != 3)
     {
-        std::cerr << "Usage: " << argv[0] << " <filename> <encoder>" << std::endl;
+        spdlog::error("Usage: {} <filename> <encoder>", argv[0]);
         return 1;
     }
 
     const char *filename = argv[1];
+
+    spdlog::info("Starting hush-device");
 
     try
     {
@@ -56,7 +77,7 @@ int main(int argc, char **argv)
 
         if (ret < 0)
         {
-            std::cerr << "Failed to write container header: " << ret << std::endl;
+            spdlog::error("Failed to write container header: {}", ffmpeg_error(ret));
             return 1;
         }
 
@@ -65,7 +86,7 @@ int main(int argc, char **argv)
 
         if (!frame || !pkt)
         {
-            std::cerr << "Failed to allocate frame or packet" << std::endl;
+            spdlog::error("Failed to allocate frame or packet");
             return 1;
         }
 
@@ -77,15 +98,21 @@ int main(int argc, char **argv)
 
         if (ret < 0)
         {
-            std::cerr << "Failed to allocate frame buffer" << std::endl;
+            spdlog::error("Failed to allocate frame buffer: {}", ffmpeg_error(ret));
             return 1;
         }
 
-        for (int i = 0; i < 300; i++)
+        constexpr int frame_count = 300;
+
+        spdlog::info("Encoding {} synthetic frames", frame_count);
+
+        for (int i = 0; i < frame_count; i++)
         {
-            if (av_frame_make_writable(frame.get()) < 0)
+            ret = av_frame_make_writable(frame.get());
+
+            if (ret < 0)
             {
-                std::cerr << "Failed to make frame writable" << std::endl;
+                spdlog::error("Failed to make frame writable: {}", ffmpeg_error(ret));
                 return 1;
             }
 
@@ -102,7 +129,6 @@ int main(int argc, char **argv)
                 for (int x = 0; x < frame->width / 2; x++)
                 {
                     frame->data[1][y * frame->linesize[1] + x] = 128 + y + i * 2;
-
                     frame->data[2][y * frame->linesize[2] + x] = 64 + x + i * 5;
                 }
             }
@@ -113,7 +139,7 @@ int main(int argc, char **argv)
 
             if (ret < 0)
             {
-                std::cerr << "Failed to send frame: " << ret << std::endl;
+                spdlog::error("Failed to send frame: {}", ffmpeg_error(ret));
                 return 1;
             }
 
@@ -127,7 +153,7 @@ int main(int argc, char **argv)
 
         if (ret < 0)
         {
-            std::cerr << "Failed to flush encoder: " << ret << std::endl;
+            spdlog::error("Failed to flush encoder: {}", ffmpeg_error(ret));
             return 1;
         }
 
@@ -140,17 +166,19 @@ int main(int argc, char **argv)
 
         if (ret < 0)
         {
-            std::cerr << "Failed to finalize counter: " << ret << std::endl;
+            spdlog::error("Failed to finalize container: {}", ffmpeg_error(ret));
             return 1;
         }
 
-        std::cout << "Encoding completed successfully: " << filename << std::endl;
+        spdlog::info("Encoding completed successfully: {}", filename);
     }
     catch (const std::exception &e)
     {
-        std::cerr << "Error: " << e.what() << std::endl;
+        spdlog::error("{}", e.what());
         return 1;
     }
+
+    spdlog::info("Shutting down hush-device");
 
     return 0;
 }

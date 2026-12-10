@@ -1,4 +1,6 @@
 find_package(PkgConfig REQUIRED)
+find_package(LibDataChannel CONFIG REQUIRED)
+find_package(spdlog CONFIG REQUIRED)
 
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavcodec
@@ -12,9 +14,7 @@ add_executable(hush-device
     src/video_muxer.cpp
 )
 
-target_include_directories(hush-device PRIVATE
-    include
-)
+target_include_directories(hush-device PRIVATE include)
 
 target_compile_options(hush-device PRIVATE
     -O2
@@ -24,4 +24,6 @@ target_compile_options(hush-device PRIVATE
 
 target_link_libraries(hush-device PRIVATE
     PkgConfig::FFMPEG
+    LibDataChannel::LibDataChannel
+    spdlog::spdlog
 )

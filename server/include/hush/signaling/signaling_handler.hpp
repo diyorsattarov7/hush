@@ -7,9 +7,12 @@
 
 #include <boost/json.hpp>
 
+#include <chrono>
 #include <mutex>
+#include <optional>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 
 namespace hush
@@ -19,6 +22,10 @@ class signaling_handler
 {
 public:
     signaling_handler(websocket_hub &hub, device_registry &devices, stream_manager &streams);
+
+    void maintain_sessions();
+
+    void shutdown();
 
     void on_connect(const beauty::ws_context &ctx);
 
@@ -55,6 +62,22 @@ private:
     stream_manager &streams_;
 
     std::mutex mutex_;
+
+    bool shutting_down_ = false;
+
+    struct connection_health
+    {
+        bool established = false;
+        std::optional<std::chrono::steady_clock::time_point> unavailable_since;
+    };
+
+    static std::string_view failure_reason(connection_health &health,
+                                           std::chrono::steady_clock::time_point created_at,
+                                           bool open, bool closed,
+                                           rtc::PeerConnection::State state);
+
+    std::unordered_map<std::string, connection_health> publisher_health_;
+    std::unordered_map<std::string, connection_health> subscriber_health_;
 
     std::unordered_set<std::string> viewers_;
 };

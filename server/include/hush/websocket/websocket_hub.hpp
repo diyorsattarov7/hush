@@ -27,6 +27,8 @@ public:
 
     bool send(std::string_view uuid, std::string_view message);
 
+    void close_all();
+
     bool contains(std::string_view uuid) const;
     std::size_t size() const;
 

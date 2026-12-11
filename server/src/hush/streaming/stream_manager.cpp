@@ -236,6 +236,26 @@ std::vector<stream_session> stream_manager::find_by_publisher(std::string_view p
     return result;
 }
 
+std::vector<publisher_session> stream_manager::publishers() const
+{
+    std::lock_guard lock(mutex_);
+    std::vector<publisher_session> result;
+    result.reserve(publishers_.size());
+    for (const auto &entry : publishers_)
+        result.push_back(entry.second);
+    return result;
+}
+
+std::vector<stream_session> stream_manager::sessions() const
+{
+    std::lock_guard lock(mutex_);
+    std::vector<stream_session> result;
+    result.reserve(sessions_.size());
+    for (const auto &entry : sessions_)
+        result.push_back(entry.second);
+    return result;
+}
+
 std::size_t stream_manager::publisher_count() const
 {
     std::lock_guard lock(mutex_);

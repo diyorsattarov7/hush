@@ -5,15 +5,20 @@
 #include <hush/websocket/websocket_routes.hpp>
 
 #include <beauty/beauty.hpp>
+#include <boost/asio/signal_set.hpp>
 
 #include <spdlog/logger.h>
 #include <spdlog/sinks/daily_file_sink.h>
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <atomic>
+#include <chrono>
+#include <csignal>
 #include <exception>
 #include <filesystem>
 #include <memory>
+#include <thread>
 
 int main()
 {
@@ -63,8 +68,64 @@ int main()
 
         spdlog::info("Listening on 0.0.0.0:8082");
 
+        std::atomic<bool> shutdown_requested{false};
+
+        boost::asio::signal_set signals(app.ioc(), SIGINT, SIGTERM);
+
+        signals.async_wait(
+            [&shutdown_requested](const boost::system::error_code &error, int)
+            {
+                if (!error)
+                    shutdown_requested.store(true);
+            });
+
         server.listen(8082, "0.0.0.0");
-        server.wait();
+        std::jthread maintenance_thread(
+            [&signaling](std::stop_token stop_token)
+            {
+                while (!stop_token.stop_requested())
+                {
+                    std::this_thread::sleep_for(std::chrono::seconds(1));
+                    if (stop_token.stop_requested())
+                        break;
+
+                    try
+                    {
+                        signaling.maintain_sessions();
+                    }
+                    catch (const std::exception &error)
+                    {
+                        spdlog::error("Session maintenance failed: {}", error.what());
+                    }
+                }
+            });
+
+        while (!shutdown_requested.load() && !app.is_stopped())
+            std::this_thread::sleep_for(std::chrono::milliseconds(50));
+
+        spdlog::info("Server shutdown requested");
+
+        maintenance_thread.request_stop();
+        maintenance_thread.join();
+
+        spdlog::info("Session maintenance stopped");
+
+        signaling.shutdown();
+
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+
+        while (hub.size() != 0 && !app.is_stopped() && std::chrono::steady_clock::now() < deadline)
+        {
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+
+        if (hub.size() != 0)
+            spdlog::warn("{} WebSocket connections remain during shutdown", hub.size());
+        else
+            spdlog::info("All WebSocket connections closed");
+
+        app.stop();
+        server.stop();
 
         spdlog::info("Hush server stopped");
     }

@@ -290,6 +290,16 @@ void media_stream::set_publisher_description(const std::string &sdp)
     impl_->publisher->set_remote_description(sdp);
 }
 
+bool media_stream::is_publisher_closed() const
+{
+    return impl_->closed.load() || impl_->publisher->is_closed();
+}
+
+rtc::PeerConnection::State media_stream::publisher_connection_state() const
+{
+    return impl_->publisher->connection_state();
+}
+
 bool media_stream::is_publisher_open() const
 {
     return !impl_->closed.load() && impl_->publisher->is_open();

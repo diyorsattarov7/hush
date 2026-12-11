@@ -32,6 +32,10 @@ public:
 
     bool is_open() const;
 
+    rtc::PeerConnection::State connection_state() const;
+
+    bool is_closed() const;
+
     bool request_keyframe();
 
     void close();

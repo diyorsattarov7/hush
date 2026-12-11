@@ -226,6 +226,20 @@ void media_publisher::set_remote_description(const std::string &sdp)
     impl_->peer_connection->setLocalDescription(rtc::Description::Type::Answer);
 }
 
+rtc::PeerConnection::State media_publisher::connection_state() const
+{
+    return impl_->peer_connection->state();
+}
+
+bool media_publisher::is_closed() const
+{
+    const auto state = connection_state();
+    const auto track = impl_->get_track();
+    return impl_->closed.load() || (track && track->isClosed()) ||
+           state == rtc::PeerConnection::State::Closed ||
+           state == rtc::PeerConnection::State::Failed;
+}
+
 bool media_publisher::is_open() const
 {
     if (impl_->closed.load())

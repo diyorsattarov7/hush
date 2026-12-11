@@ -274,6 +274,11 @@ void media_subscriber::set_remote_description(const std::string &sdp)
     impl_->peer_connection->setRemoteDescription(rtc::Description(sdp, "answer"));
 }
 
+rtc::PeerConnection::State media_subscriber::connection_state() const
+{
+    return impl_->peer_connection->state();
+}
+
 bool media_subscriber::is_open() const
 {
     return !impl_->closed.load() && impl_->video_track->isOpen();

@@ -49,6 +49,10 @@ public:
 
     std::size_t publisher_count() const;
 
+    std::vector<publisher_session> publishers() const;
+
+    std::vector<stream_session> sessions() const;
+
 private:
     mutable std::mutex mutex_;
 

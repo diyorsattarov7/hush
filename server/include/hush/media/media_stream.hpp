@@ -46,6 +46,10 @@ public:
 
     bool is_publisher_open() const;
 
+    bool is_publisher_closed() const;
+
+    rtc::PeerConnection::State publisher_connection_state() const;
+
     std::shared_ptr<media_subscriber>
     add_subscriber(const std::string &id, media_subscriber::description_callback on_description);
 

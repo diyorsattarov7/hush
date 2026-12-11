@@ -3,6 +3,7 @@
 #include <beauty/websocket_session.hpp>
 
 #include <utility>
+#include <vector>
 
 namespace hush
 {
@@ -44,6 +45,23 @@ bool websocket_hub::send(std::string_view uuid, std::string_view message)
     session->send(std::string(message));
 
     return true;
+}
+
+void websocket_hub::close_all()
+{
+    std::vector<std::shared_ptr<beauty::websocket_session>> clients;
+
+    {
+        std::lock_guard lock(mutex_);
+
+        clients.reserve(clients_.size());
+
+        for (const auto &[id, session] : clients_)
+            clients.push_back(session);
+    }
+
+    for (const auto &session : clients)
+        session->close();
 }
 
 bool websocket_hub::contains(std::string_view uuid) const

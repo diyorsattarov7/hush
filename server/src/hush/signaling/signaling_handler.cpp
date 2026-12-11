@@ -1,5 +1,7 @@
 #include <hush/signaling/signaling_handler.hpp>
 
+#include <beauty/websocket_session.hpp>
+
 #include <boost/uuid/random_generator.hpp>
 #include <boost/uuid/uuid_io.hpp>
 #include <spdlog/spdlog.h>
@@ -96,9 +98,121 @@ signaling_handler::signaling_handler(websocket_hub &hub, device_registry &device
 {
 }
 
+std::string_view signaling_handler::failure_reason(connection_health &health,
+                                                   std::chrono::steady_clock::time_point created_at,
+                                                   bool open, bool closed,
+                                                   rtc::PeerConnection::State state)
+{
+    using state_type = rtc::PeerConnection::State;
+    const auto now   = std::chrono::steady_clock::now();
+
+    if (closed || state == state_type::Failed || state == state_type::Closed)
+        return "media_connection_failed";
+
+    if (open && state == state_type::Connected)
+    {
+        health.established = true;
+        health.unavailable_since.reset();
+        return {};
+    }
+
+    if (!health.established)
+    {
+        if (now - created_at >= std::chrono::seconds(30))
+            return "negotiation_timeout";
+        return {};
+    }
+
+    if (!health.unavailable_since)
+        health.unavailable_since = now;
+
+    if (now - *health.unavailable_since >= std::chrono::seconds(10))
+        return "media_connection_timeout";
+
+    return {};
+}
+
+void signaling_handler::shutdown()
+{
+    {
+        std::lock_guard lock(mutex_);
+
+        if (shutting_down_)
+            return;
+
+        shutting_down_ = true;
+
+        spdlog::info("Closing {} publishers and {} subscribers", streams_.publisher_count(),
+                     streams_.size());
+
+        for (const auto &publisher : streams_.publishers())
+            remove_publisher(publisher, "server_shutdown");
+
+        for (const auto &session : streams_.sessions())
+            remove_stream(session, "server_shutdown");
+
+        publisher_health_.clear();
+        subscriber_health_.clear();
+    }
+
+    hub_.close_all();
+}
+
+void signaling_handler::maintain_sessions()
+{
+    std::lock_guard lock(mutex_);
+
+    if (shutting_down_)
+        return;
+
+    for (const auto &publisher : streams_.publishers())
+    {
+        if (streams_.find_by_publisher(publisher.id).empty())
+        {
+            remove_publisher(publisher, "no_viewers");
+            continue;
+        }
+
+        const auto reason = failure_reason(publisher_health_[publisher.id], publisher.created_at,
+                                           publisher.media->is_publisher_open(),
+                                           publisher.media->is_publisher_closed(),
+                                           publisher.media->publisher_connection_state());
+
+        if (!reason.empty())
+            remove_publisher(publisher, reason);
+    }
+
+    for (const auto &session : streams_.sessions())
+    {
+        const auto publisher  = streams_.find_publisher(session.publisher_id);
+        const auto subscriber = publisher ? publisher->media->find_subscriber(session.id) : nullptr;
+
+        if (!subscriber)
+        {
+            remove_stream(session, "orphaned_session");
+            continue;
+        }
+
+        const auto reason = failure_reason(subscriber_health_[session.id], session.created_at,
+                                           subscriber->is_open(), subscriber->is_closed(),
+                                           subscriber->connection_state());
+
+        if (!reason.empty())
+            remove_stream(session, reason);
+    }
+}
+
 void signaling_handler::on_connect(const beauty::ws_context &ctx)
 {
     std::lock_guard lock(mutex_);
+
+    if (shutting_down_)
+    {
+        if (auto session = ctx.ws_session.lock())
+            session->close();
+
+        return;
+    }
 
     if (!hub_.add(ctx))
     {
@@ -115,7 +229,7 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
 {
     std::lock_guard lock(mutex_);
 
-    if (!hub_.contains(ctx.uuid))
+    if (shutting_down_ || !hub_.contains(ctx.uuid))
         return;
 
     if (message.size() > max_message_size)
@@ -514,6 +628,9 @@ void signaling_handler::remove_stream(const stream_session &session, std::string
     if (!streams_.remove(session.id))
         return;
 
+    subscriber_health_.erase(session.id);
+    spdlog::info("Subscriber cleanup: {} reason={}", session.id, reason);
+
     const auto publisher = streams_.find_publisher(session.publisher_id);
 
     if (publisher)
@@ -538,6 +655,7 @@ void signaling_handler::remove_publisher(const publisher_session &publisher,
     for (const auto &session : sessions)
     {
         streams_.remove(session.id);
+        subscriber_health_.erase(session.id);
 
         send(session.viewer_connection_id, {{"type", "stream_stopped"},
                                             {"stream_id", session.id},
@@ -547,6 +665,7 @@ void signaling_handler::remove_publisher(const publisher_session &publisher,
     if (!streams_.remove_publisher(publisher.id))
         return;
 
+    publisher_health_.erase(publisher.id);
     publisher.media->close();
 
     if (hub_.contains(publisher.device_connection_id))

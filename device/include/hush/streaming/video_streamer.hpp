@@ -6,6 +6,7 @@
 
 #include <rtc/rtc.hpp>
 
+#include <functional>
 #include <memory>
 #include <string>
 
@@ -15,7 +16,9 @@ namespace hush
 class video_streamer
 {
 public:
-    video_streamer();
+    using description_callback = std::function<void(std::string)>;
+    explicit video_streamer(description_callback on_description = {});
+
     ~video_streamer();
 
     video_streamer(const video_streamer &)            = delete;

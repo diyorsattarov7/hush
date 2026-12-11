@@ -248,6 +248,18 @@ struct media_stream::implementation
 
         spdlog::info("Media stream closed");
     }
+
+    std::shared_ptr<media_subscriber> find_subscriber(const std::string &id) const
+    {
+        std::lock_guard lock(mutex);
+
+        const auto it = subscribers.find(id);
+
+        if (it == subscribers.end())
+            return nullptr;
+
+        return it->second;
+    }
 };
 
 media_stream::media_stream(media_publisher::description_callback on_description)
@@ -349,6 +361,11 @@ std::vector<subscriber_statistics_entry> media_stream::subscriber_statistics() c
     }
 
     return result;
+}
+
+std::shared_ptr<media_subscriber> media_stream::find_subscriber(const std::string &id) const
+{
+    return impl_->find_subscriber(id);
 }
 
 } // namespace hush

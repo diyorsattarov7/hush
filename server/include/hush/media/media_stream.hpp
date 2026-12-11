@@ -68,6 +68,9 @@ public:
     [[nodiscard]]
     std::vector<subscriber_statistics_entry> subscriber_statistics() const;
 
+    [[nodiscard]]
+    std::shared_ptr<media_subscriber> find_subscriber(const std::string &id) const;
+
 private:
     struct implementation;
 

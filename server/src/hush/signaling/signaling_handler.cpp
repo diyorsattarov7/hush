@@ -147,9 +147,9 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
             list_devices(ctx.uuid);
         else if (type == "start_stream")
             start_stream(ctx.uuid, object);
-        else if (type == "offer")
+        else if (type == "publisher_offer")
             handle_offer(ctx.uuid, object);
-        else if (type == "answer")
+        else if (type == "subscriber_answer")
             handle_answer(ctx.uuid, object);
         else if (type == "stop_stream")
             stop_stream(ctx.uuid, object);
@@ -256,8 +256,7 @@ void signaling_handler::start_stream(const std::string &connection_id, const jso
     }
 
     const auto device_id = require_string(message, "device_id", 128);
-
-    const auto value = devices_.find(device_id);
+    const auto value     = devices_.find(device_id);
 
     if (!value || !hub_.contains(value->connection_id))
     {
@@ -271,100 +270,201 @@ void signaling_handler::start_stream(const std::string &connection_id, const jso
         return;
     }
 
+    auto publisher           = streams_.find_publisher_by_device(device_id);
+    const bool new_publisher = !publisher.has_value();
+
+    if (new_publisher)
+    {
+        publisher_session upstream;
+
+        upstream.id                   = generate_session_id();
+        upstream.device_id            = device_id;
+        upstream.device_connection_id = value->connection_id;
+
+        upstream.media = std::make_shared<media_stream>(
+            [hub = &hub_, publisher_id = upstream.id,
+             device_connection_id = upstream.device_connection_id](std::string sdp)
+            {
+                hub->send(device_connection_id,
+                          json::serialize(json::object{{"type", "publisher_answer"},
+                                                       {"publisher_id", publisher_id},
+                                                       {"sdp", std::move(sdp)}}));
+            });
+
+        if (!streams_.add_publisher(upstream))
+        {
+            send_error(connection_id, "publisher_creation_failed", "Could not create publisher");
+            return;
+        }
+
+        publisher = std::move(upstream);
+    }
+
     stream_session session;
 
     session.id                   = generate_session_id();
+    session.publisher_id         = publisher->id;
     session.device_id            = device_id;
     session.device_connection_id = value->connection_id;
     session.viewer_connection_id = connection_id;
+    session.state                = stream_state::awaiting_answer;
 
     if (!streams_.add(session))
     {
-        send_error(connection_id, "session_creation_failed", "Could not create stream session");
+        if (new_publisher)
+            remove_publisher(*publisher, "session_creation_failed");
+
+        send_error(connection_id, "session_creation_failed", "Could not create subscriber session");
         return;
     }
 
-    send(connection_id,
-         {{"type", "stream_created"}, {"session_id", session.id}, {"device_id", device_id}});
+    try
+    {
+        auto subscriber = publisher->media->add_subscriber(
+            session.id,
+            [hub = &hub_, stream_id = session.id,
+             viewer_connection_id = connection_id](std::string sdp)
+            {
+                hub->send(viewer_connection_id,
+                          json::serialize(json::object{{"type", "subscriber_offer"},
+                                                       {"stream_id", stream_id},
+                                                       {"sdp", std::move(sdp)}}));
+            });
 
-    send(session.device_connection_id, {{"type", "start_stream"}, {"session_id", session.id}});
+        send(connection_id,
+             {{"type", "stream_created"}, {"stream_id", session.id}, {"device_id", device_id}});
 
-    spdlog::info("Stream created: {} device={}", session.id, device_id);
+        subscriber->start();
+
+        if (new_publisher)
+        {
+            send(publisher->device_connection_id,
+                 {{"type", "start_stream"}, {"publisher_id", publisher->id}});
+
+            spdlog::info("Publisher created: {} device={}", publisher->id, device_id);
+        }
+
+        spdlog::info("Subscriber created: {} publisher={}", session.id, publisher->id);
+    }
+    catch (...)
+    {
+        remove_stream(session, "negotiation_failed");
+        throw;
+    }
 }
 
 void signaling_handler::handle_offer(const std::string &connection_id, const json::object &message)
 {
-    const auto session_id = require_string(message, "session_id", 128);
+    const auto publisher_id = require_string(message, "publisher_id", 128);
 
     const auto sdp = require_string(message, "sdp", max_message_size);
 
-    const auto session = streams_.find(session_id);
+    const auto publisher = streams_.find_publisher(publisher_id);
 
-    if (!session || session->device_connection_id != connection_id)
+    if (!publisher || publisher->device_connection_id != connection_id)
     {
-        send_error(connection_id, "invalid_session", "Unknown or unauthorized stream session");
+        send_error(connection_id, "invalid_publisher", "Unknown or unauthorized publisher");
         return;
     }
 
-    if (!streams_.transition(session_id, stream_state::awaiting_offer,
-                             stream_state::awaiting_answer))
+    if (!streams_.transition_publisher(publisher_id, publisher_state::awaiting_offer,
+                                       publisher_state::negotiating))
     {
-        send_error(connection_id, "invalid_stream_state", "Session is not awaiting an offer");
+        send_error(connection_id, "invalid_publisher_state", "Publisher is not awaiting an offer");
         return;
     }
 
-    send(session->viewer_connection_id,
-         {{"type", "offer"}, {"session_id", session_id}, {"sdp", sdp}});
+    try
+    {
+        publisher->media->set_publisher_description(sdp);
+
+        streams_.transition_publisher(publisher_id, publisher_state::negotiating,
+                                      publisher_state::negotiated);
+
+        spdlog::info("Publisher SDP accepted: {}", publisher_id);
+    }
+    catch (...)
+    {
+        remove_publisher(*publisher, "negotiation_failed");
+        throw;
+    }
 }
 
 void signaling_handler::handle_answer(const std::string &connection_id, const json::object &message)
 {
-    const auto session_id = require_string(message, "session_id", 128);
+    const auto stream_id = require_string(message, "stream_id", 128);
 
     const auto sdp = require_string(message, "sdp", max_message_size);
 
-    const auto session = streams_.find(session_id);
+    const auto session = streams_.find(stream_id);
 
     if (!session || session->viewer_connection_id != connection_id)
     {
-        send_error(connection_id, "invalid_session", "Unknown or unauthorized stream session");
+        send_error(connection_id, "invalid_session", "Unknown or unauthorized subscriber");
         return;
     }
 
-    if (!streams_.transition(session_id, stream_state::awaiting_answer, stream_state::negotiated))
+    const auto publisher = streams_.find_publisher(session->publisher_id);
+
+    if (!publisher)
     {
-        send_error(connection_id, "invalid_stream_state", "Session is not awaiting an answer");
+        send_error(connection_id, "invalid_publisher", "Publisher no longer exists");
         return;
     }
 
-    send(session->device_connection_id,
-         {{"type", "answer"}, {"session_id", session_id}, {"sdp", sdp}});
+    if (!streams_.transition(stream_id, stream_state::awaiting_answer, stream_state::negotiated))
+    {
+        send_error(connection_id, "invalid_stream_state", "Subscriber is not awaiting an answer");
+        return;
+    }
 
-    spdlog::info("Stream negotiated: {}", session_id);
+    try
+    {
+        const auto subscriber = publisher->media->find_subscriber(stream_id);
+
+        if (!subscriber)
+            throw std::runtime_error("Subscriber no longer exists");
+
+        subscriber->set_remote_description(sdp);
+
+        spdlog::info("Subscriber SDP accepted: {}", stream_id);
+    }
+    catch (...)
+    {
+        remove_stream(*session, "negotiation_failed");
+        throw;
+    }
 }
 
 void signaling_handler::stop_stream(const std::string &connection_id, const json::object &message)
 {
-    const auto session_id = require_string(message, "session_id", 128);
-
-    const auto session = streams_.find(session_id);
-
-    if (!session || (session->device_connection_id != connection_id &&
-                     session->viewer_connection_id != connection_id))
+    if (devices_.find_by_connection(connection_id))
     {
-        send_error(connection_id, "invalid_session", "Unknown or unauthorized stream session");
+        const auto publisher_id = require_string(message, "publisher_id", 128);
+
+        const auto publisher = streams_.find_publisher(publisher_id);
+
+        if (!publisher || publisher->device_connection_id != connection_id)
+        {
+            send_error(connection_id, "invalid_publisher", "Unknown or unauthorized publisher");
+            return;
+        }
+
+        remove_publisher(*publisher, "device_stopped");
         return;
     }
 
-    streams_.remove(session_id);
+    const auto stream_id = require_string(message, "stream_id", 128);
 
-    const json::object response{
-        {"type", "stream_stopped"}, {"session_id", session_id}, {"reason", "requested"}};
+    const auto session = streams_.find(stream_id);
 
-    send(session->device_connection_id, response);
-    send(session->viewer_connection_id, response);
+    if (!session || session->viewer_connection_id != connection_id)
+    {
+        send_error(connection_id, "invalid_session", "Unknown or unauthorized subscriber");
+        return;
+    }
 
-    spdlog::info("Stream stopped: {}", session_id);
+    remove_stream(*session, "requested");
 }
 
 void signaling_handler::on_disconnect(const beauty::ws_context &ctx)
@@ -372,28 +472,24 @@ void signaling_handler::on_disconnect(const beauty::ws_context &ctx)
     std::lock_guard lock(mutex_);
 
     hub_.remove(ctx);
-
     viewers_.erase(ctx.uuid);
 
     const auto removed_device = devices_.remove_by_connection(ctx.uuid);
 
-    const auto removed_sessions = streams_.remove_by_connection(ctx.uuid);
-
-    for (const auto &session : removed_sessions)
+    if (removed_device)
     {
-        const auto &other_connection = session.device_connection_id == ctx.uuid
-                                           ? session.viewer_connection_id
-                                           : session.device_connection_id;
+        const auto publisher = streams_.find_publisher_by_device(removed_device->id);
 
-        send(other_connection, {{"type", "stream_stopped"},
-                                {"session_id", session.id},
-                                {"reason", "peer_disconnected"}});
+        if (publisher)
+            remove_publisher(*publisher, "device_disconnected");
 
-        spdlog::info("Stream removed: {}", session.id);
+        spdlog::info("Device disconnected: {}", removed_device->id);
     }
 
-    if (removed_device)
-        spdlog::info("Device disconnected: {}", removed_device->id);
+    const auto sessions = streams_.find_by_viewer(ctx.uuid);
+
+    for (const auto &session : sessions)
+        remove_stream(session, "viewer_disconnected");
 
     spdlog::info("WebSocket disconnected: {} ({} clients)", ctx.uuid, hub_.size());
 }
@@ -411,6 +507,56 @@ void signaling_handler::send_error(const std::string &connection_id, std::string
 {
     send(connection_id,
          {{"type", "error"}, {"code", std::string(code)}, {"message", std::string(message)}});
+}
+
+void signaling_handler::remove_stream(const stream_session &session, std::string_view reason)
+{
+    if (!streams_.remove(session.id))
+        return;
+
+    const auto publisher = streams_.find_publisher(session.publisher_id);
+
+    if (publisher)
+        publisher->media->remove_subscriber(session.id);
+
+    send(session.viewer_connection_id,
+         {{"type", "stream_stopped"}, {"stream_id", session.id}, {"reason", std::string(reason)}});
+
+    spdlog::info("Subscriber removed: {}", session.id);
+
+    if (publisher && streams_.find_by_publisher(publisher->id).empty())
+    {
+        remove_publisher(*publisher, "no_viewers");
+    }
+}
+
+void signaling_handler::remove_publisher(const publisher_session &publisher,
+                                         std::string_view reason)
+{
+    const auto sessions = streams_.find_by_publisher(publisher.id);
+
+    for (const auto &session : sessions)
+    {
+        streams_.remove(session.id);
+
+        send(session.viewer_connection_id, {{"type", "stream_stopped"},
+                                            {"stream_id", session.id},
+                                            {"reason", std::string(reason)}});
+    }
+
+    if (!streams_.remove_publisher(publisher.id))
+        return;
+
+    publisher.media->close();
+
+    if (hub_.contains(publisher.device_connection_id))
+    {
+        send(publisher.device_connection_id, {{"type", "stop_stream"},
+                                              {"publisher_id", publisher.id},
+                                              {"reason", std::string(reason)}});
+    }
+
+    spdlog::info("Publisher removed: {} reason={}", publisher.id, reason);
 }
 
 } // namespace hush

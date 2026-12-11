@@ -12,7 +12,7 @@
 namespace hush
 {
 
-video_streamer::video_streamer()
+video_streamer::video_streamer(description_callback on_description)
 {
     rtc::Configuration config;
     config.disableAutoNegotiation = true;
@@ -31,7 +31,8 @@ video_streamer::video_streamer()
     std::weak_ptr<rtc::PeerConnection> weak_peer = peer_connection_;
 
     peer_connection_->onGatheringStateChange(
-        [weak_peer](rtc::PeerConnection::GatheringState state)
+        [weak_peer,
+         on_description = std::move(on_description)](rtc::PeerConnection::GatheringState state)
         {
             std::ostringstream stream;
             stream << state;
@@ -39,19 +40,33 @@ video_streamer::video_streamer()
             spdlog::info("Gathering state: {}", stream.str());
 
             if (state != rtc::PeerConnection::GatheringState::Complete)
-            {
                 return;
-            }
 
-            if (auto peer = weak_peer.lock())
+            try
             {
-                auto description = peer->localDescription();
+                const auto peer = weak_peer.lock();
 
-                if (description.has_value())
+                if (!peer)
+                    return;
+
+                const auto description = peer->localDescription();
+
+                if (!description)
+                    return;
+
+                if (on_description)
+                {
+                    on_description(std::string(*description));
+                }
+                else
                 {
                     spdlog::info("\n--- SDP OFFER ---\n{}\n--- END SDP OFFER ---",
-                                 std::string(description.value()));
+                                 std::string(*description));
                 }
+            }
+            catch (const std::exception &error)
+            {
+                spdlog::error("SDP callback failed: {}", error.what());
             }
         });
 

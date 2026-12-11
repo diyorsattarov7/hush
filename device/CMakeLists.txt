@@ -1,5 +1,6 @@
 find_package(PkgConfig REQUIRED)
 find_package(LibDataChannel CONFIG REQUIRED)
+find_package(Boost CONFIG REQUIRED COMPONENTS json)
 
 pkg_check_modules(FFMPEG REQUIRED IMPORTED_TARGET
     libavcodec
@@ -28,6 +29,7 @@ target_link_libraries(hush-device PRIVATE
     PkgConfig::FFMPEG
     LibDataChannel::LibDataChannel
     spdlog::spdlog
+    Boost::json
 )
 
 if(HUSH_ENABLE_LIBCAMERA)

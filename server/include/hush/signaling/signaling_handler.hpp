@@ -46,6 +46,10 @@ private:
     void send_error(const std::string &connection_id, std::string_view code,
                     std::string_view message);
 
+    void remove_stream(const stream_session &session, std::string_view reason);
+
+    void remove_publisher(const publisher_session &publisher, std::string_view reason);
+
     websocket_hub &hub_;
     device_registry &devices_;
     stream_manager &streams_;

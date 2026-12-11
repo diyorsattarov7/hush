@@ -17,6 +17,7 @@ extern "C"
 #include <libavutil/mathematics.h>
 }
 
+#include <algorithm>
 #include <atomic>
 #include <cerrno>
 #include <chrono>
@@ -485,57 +486,74 @@ int main(int argc, char **argv)
         return 1;
     }
 
-    try
+    auto retry_delay               = std::chrono::seconds(1);
+    constexpr auto max_retry_delay = std::chrono::seconds(30);
+
+    while (!shutdown_requested.load())
     {
-        signaling_client client(argv[2], argv[3]);
-        bool registered     = false;
-        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
-        while (!shutdown_requested.load() && !client.disconnected())
+        try
         {
-            if (!registered && std::chrono::steady_clock::now() >= deadline)
-                throw std::runtime_error("Device registration timed out");
-            auto message = client.next();
-            if (!message)
+            spdlog::info("Connecting to signaling server: {}", argv[2]);
+            signaling_client client(argv[2], argv[3]);
+            bool registered     = false;
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+            while (!shutdown_requested.load() && !client.disconnected())
             {
-                std::this_thread::sleep_for(std::chrono::milliseconds(20));
-                continue;
-            }
-            const auto type = field(*message, "type");
-            if (type == "device_registered")
-            {
-                registered = true;
-                spdlog::info("Device registered; waiting for viewers");
-            }
-            else if (type == "start_stream" && registered)
-            {
-                const auto publisher_id = field(*message, "publisher_id");
-                int result              = 1;
-                try
+                if (!registered && std::chrono::steady_clock::now() >= deadline)
+                    throw std::runtime_error("Device registration timed out");
+                auto message = client.next();
+                if (!message)
                 {
-                    result = run_stream(client, publisher_id, argv[1], argc == 5);
+                    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+                    continue;
                 }
-                catch (const std::exception &e)
+                const auto type = field(*message, "type");
+                if (type == "device_registered")
                 {
-                    spdlog::error("Stream failed: {}", e.what());
+                    registered  = true;
+                    retry_delay = std::chrono::seconds(1);
+                    spdlog::info("Device registered; waiting for viewers");
                 }
-                if (result != 0 && !client.disconnected() && !shutdown_requested.load())
-                    client.send({{"type", "stop_stream"}, {"publisher_id", publisher_id}});
-                spdlog::info("Returned to idle");
+                else if (type == "start_stream" && registered)
+                {
+                    const auto publisher_id = field(*message, "publisher_id");
+                    int result              = 1;
+                    try
+                    {
+                        result = run_stream(client, publisher_id, argv[1], argc == 5);
+                    }
+                    catch (const std::exception &e)
+                    {
+                        spdlog::error("Stream failed: {}", e.what());
+                    }
+                    if (result != 0 && !client.disconnected() && !shutdown_requested.load())
+                        client.send({{"type", "stop_stream"}, {"publisher_id", publisher_id}});
+                    spdlog::info("Returned to idle");
+                }
+                else if (type == "error")
+                {
+                    spdlog::error("Signaling error: {}", json::serialize(*message));
+                    if (!registered)
+                        throw std::runtime_error("Device registration rejected");
+                }
             }
-            else if (type == "error")
-            {
-                spdlog::error("Signaling error: {}", json::serialize(*message));
-                if (!registered)
-                    return 1;
-            }
+            if (!shutdown_requested.load())
+                spdlog::warn("Signaling connection lost");
         }
-        if (!shutdown_requested.load())
-            return 1;
-    }
-    catch (const std::exception &e)
-    {
-        spdlog::error("{}", e.what());
-        return 1;
+        catch (const std::exception &error)
+        {
+            spdlog::error("Signaling session failed: {}", error.what());
+        }
+
+        if (shutdown_requested.load())
+            break;
+
+        spdlog::info("Reconnecting in {} seconds", retry_delay.count());
+        const auto retry_at = std::chrono::steady_clock::now() + retry_delay;
+        while (!shutdown_requested.load() && std::chrono::steady_clock::now() < retry_at)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        retry_delay = std::min(retry_delay * 2, max_retry_delay);
     }
     spdlog::info("Shutting down hush-device");
     return 0;

@@ -17,6 +17,7 @@ enum class stream_state
 struct stream_session
 {
     std::string id;
+    std::string publisher_id;
     std::string device_id;
     std::string device_connection_id;
     std::string viewer_connection_id;

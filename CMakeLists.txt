@@ -13,6 +13,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(HUSH_BUILD_DEVICE "Build Hush device" ON)
 option(HUSH_BUILD_SERVER "Build Hush server" OFF)
 option(HUSH_ENABLE_LIBCAMERA "Enable libcamera capture" OFF)
+option(HUSH_BUILD_SFU "Build Hush SFU prototype" OFF)
 
 find_package(spdlog CONFIG REQUIRED)
 

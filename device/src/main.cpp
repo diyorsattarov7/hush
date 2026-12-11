@@ -79,10 +79,20 @@ std::string read_sdp()
 
     while (std::getline(std::cin, line))
     {
-        if (line.empty() || line == "\r")
-            break;
+        if (!line.empty() && line.back() == '\r')
+        {
+            line.pop_back();
+        }
 
-        sdp += line + "\n";
+        if (line == "END")
+        {
+            break;
+        }
+
+        if (!line.empty())
+        {
+            sdp += line + "\r\n";
+        }
     }
 
     return sdp;
@@ -160,7 +170,7 @@ int main(int argc, char **argv)
         streamer.start();
 
         spdlog::info("Waiting for SDP answer");
-        spdlog::info("Paste the answer followed by an empty line");
+        spdlog::info("Paste the answer followed by END on a separate line");
 
         std::string sdp = read_sdp();
 

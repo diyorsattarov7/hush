@@ -22,3 +22,42 @@ target_link_libraries(hush-server PRIVATE
     spdlog::spdlog
     Boost::json
 )
+
+if(HUSH_BUILD_SFU)
+    find_package(LibDataChannel CONFIG REQUIRED)
+
+    add_library(hush-media STATIC
+        src/hush/media/media_publisher.cpp
+        src/hush/media/media_subscriber.cpp
+        src/hush/media/media_stream.cpp
+    )
+
+    target_include_directories(hush-media PUBLIC
+        include
+    )
+
+    target_compile_options(hush-media PRIVATE
+        -O2
+        -Wall
+        -Wextra
+    )
+
+    target_link_libraries(hush-media PUBLIC
+        LibDataChannel::LibDataChannel
+        spdlog::spdlog
+    )
+
+    add_executable(hush-sfu
+        prototypes/sfu.cpp
+    )
+
+    target_link_libraries(hush-sfu PRIVATE
+        hush-media
+    )
+
+    target_compile_options(hush-sfu PRIVATE
+        -O2
+        -Wall
+        -Wextra
+    )
+endif()

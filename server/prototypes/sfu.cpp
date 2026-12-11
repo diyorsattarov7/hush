@@ -9,11 +9,74 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stop_token>
 #include <string>
 #include <thread>
 
 namespace
 {
+
+void report_statistics(std::stop_token stop_token, const hush::media_stream &stream)
+{
+    constexpr auto interval = std::chrono::seconds(5);
+
+    auto previous    = stream.publisher_statistics();
+    auto last_report = std::chrono::steady_clock::now();
+
+    while (!stop_token.stop_requested())
+    {
+        std::this_thread::sleep_for(std::chrono::milliseconds(100));
+
+        if (stop_token.stop_requested())
+            break;
+
+        const auto now = std::chrono::steady_clock::now();
+
+        if (now - last_report < interval)
+            continue;
+
+        const auto publisher   = stream.publisher_statistics();
+        const auto forwarding  = stream.statistics();
+        const auto subscribers = stream.subscriber_statistics();
+
+        const auto elapsed = std::chrono::duration<double>(now - last_report).count();
+
+        const auto packets = publisher.packets - previous.packets;
+
+        const auto bytes = publisher.bytes - previous.bytes;
+
+        const auto bitrate = static_cast<double>(bytes) * 8.0 / elapsed / 1'000'000.0;
+
+        spdlog::info("[RTP RX] packets={} total={} bitrate={:.3f} Mbps "
+                     "unique={} missing={} duplicates={} reordered={} "
+                     "too_old={} invalid={}",
+                     packets, publisher.packets, bitrate, publisher.unique_packets,
+                     publisher.missing_packets, publisher.duplicate_packets,
+                     publisher.reordered_packets, publisher.too_old_packets,
+                     publisher.invalid_packets);
+
+        spdlog::info("[SFU] received={} attempts={} skipped={} failures={}",
+                     forwarding.received_packets, forwarding.forwarding_attempts,
+                     forwarding.skipped_not_open, forwarding.forwarding_failures);
+
+        for (const auto &subscriber : subscribers)
+        {
+            const auto &stats = subscriber.statistics;
+
+            spdlog::info("[SUBSCRIBER {}] open={} attempted={} accepted={} "
+                         "bytes={} short={} rtcp={} version={} payload={} "
+                         "headers={} not_open={} failed={} exceptions={}",
+                         subscriber.id, subscriber.is_open, stats.attempted_packets,
+                         stats.accepted_packets, stats.accepted_bytes, stats.short_packets,
+                         stats.rtcp_packets, stats.invalid_version, stats.invalid_payload_type,
+                         stats.unsupported_headers, stats.not_open_packets, stats.failed_packets,
+                         stats.exceptions);
+        }
+
+        previous    = publisher;
+        last_report = now;
+    }
+}
 
 std::mutex output_mutex;
 
@@ -93,7 +156,7 @@ void add_subscriber(hush::media_stream &stream, const std::string &id)
 
         std::cout << "Wait for the subscriber SDP offer.\n"
                   << "Paste the browser's SDP answer followed "
-                  << "by a blank line:\n"
+                  << "by END on a separate line:\n"
                   << std::endl;
 
         const auto sdp = read_sdp();
@@ -160,6 +223,9 @@ int main()
         }
 
         spdlog::info("Publisher connected");
+
+        std::jthread statistics_thread([&stream](std::stop_token stop_token)
+                                       { report_statistics(stop_token, stream); });
 
         print_commands();
 
@@ -241,6 +307,9 @@ int main()
                 spdlog::error("Command failed: {}", error.what());
             }
         }
+
+        statistics_thread.request_stop();
+        statistics_thread.join();
 
         stream.close();
     }

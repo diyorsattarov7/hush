@@ -17,6 +17,12 @@ option(HUSH_BUILD_SFU "Build Hush SFU prototype" OFF)
 
 find_package(spdlog CONFIG REQUIRED)
 
+add_library(hush-common INTERFACE)
+
+target_include_directories(hush-common INTERFACE
+    "${CMAKE_CURRENT_SOURCE_DIR}/common/include"
+)
+
 if(HUSH_BUILD_DEVICE)
     add_subdirectory(device)
 endif()

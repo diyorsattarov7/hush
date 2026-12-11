@@ -254,6 +254,12 @@ int main(int argc, char **argv)
 
         spdlog::info("Starting live video stream");
 
+        constexpr auto statistics_interval = std::chrono::seconds(5);
+
+        auto last_statistics_time = std::chrono::steady_clock::now();
+
+        auto previous_statistics = streamer.statistics();
+
         while (!shutdown_requested.load(std::memory_order_relaxed) && streamer.is_open())
         {
 #ifdef HUSH_HAS_LIBCAMERA
@@ -346,6 +352,31 @@ int main(int argc, char **argv)
 
             if (ret < 0)
                 return 1;
+
+            const auto now = std::chrono::steady_clock::now();
+
+            if (now - last_statistics_time >= statistics_interval)
+            {
+                const auto current = streamer.statistics();
+
+                const auto elapsed =
+                    std::chrono::duration<double>(now - last_statistics_time).count();
+
+                const auto packets = current.packets - previous_statistics.packets;
+
+                const auto bytes = current.bytes - previous_statistics.bytes;
+
+                const auto bitrate = static_cast<double>(bytes) * 8.0 / elapsed / 1'000'000.0;
+
+                spdlog::info("[RTP TX] packets={} total={} bitrate={:.3f} Mbps "
+                             "missing={} duplicates={} reordered={} invalid={}",
+                             packets, current.packets, bitrate, current.missing_packets,
+                             current.duplicate_packets, current.reordered_packets,
+                             current.invalid_packets);
+
+                previous_statistics  = current;
+                last_statistics_time = now;
+            }
 
 #ifndef HUSH_HAS_LIBCAMERA
             ++i;

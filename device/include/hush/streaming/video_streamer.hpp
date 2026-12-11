@@ -1,7 +1,9 @@
 #ifndef HUSH_VIDEO_STREAMER_HPP
 #define HUSH_VIDEO_STREAMER_HPP
 
+#include <hush/media/rtp_statistics.hpp>
 #include <hush/video/ffmpeg_types.hpp>
+
 #include <rtc/rtc.hpp>
 
 #include <memory>
@@ -29,10 +31,14 @@ public:
 
     void close();
 
+    [[nodiscard]]
+    rtp_statistics_snapshot statistics() const;
+
 private:
     std::shared_ptr<rtc::PeerConnection> peer_connection_;
     std::shared_ptr<rtc::Track> video_track_;
     std::shared_ptr<rtc::RtpPacketizationConfig> rtp_config_;
+    std::shared_ptr<rtp_statistics> statistics_ = std::make_shared<rtp_statistics>();
 };
 
 } // namespace hush

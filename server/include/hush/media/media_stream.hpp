@@ -5,11 +5,29 @@
 #include <hush/media/media_subscriber.hpp>
 
 #include <cstddef>
+#include <cstdint>
 #include <memory>
 #include <string>
+#include <vector>
 
 namespace hush
 {
+
+struct stream_statistics_snapshot
+{
+    std::uint64_t received_packets    = 0;
+    std::uint64_t received_bytes      = 0;
+    std::uint64_t forwarding_attempts = 0;
+    std::uint64_t skipped_not_open    = 0;
+    std::uint64_t forwarding_failures = 0;
+};
+
+struct subscriber_statistics_entry
+{
+    std::string id;
+    bool is_open;
+    subscriber_statistics_snapshot statistics;
+};
 
 class media_stream
 {
@@ -40,6 +58,15 @@ public:
     bool request_keyframe();
 
     void close();
+
+    [[nodiscard]]
+    rtp_statistics_snapshot publisher_statistics() const;
+
+    [[nodiscard]]
+    stream_statistics_snapshot statistics() const;
+
+    [[nodiscard]]
+    std::vector<subscriber_statistics_entry> subscriber_statistics() const;
 
 private:
     struct implementation;

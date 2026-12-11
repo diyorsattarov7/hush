@@ -1,4 +1,5 @@
 #include <hush/media/media_publisher.hpp>
+#include <hush/media/rtp_statistics_handler.hpp>
 
 #include <spdlog/spdlog.h>
 
@@ -15,6 +16,7 @@ struct media_publisher::implementation
 {
     std::shared_ptr<rtc::PeerConnection> peer_connection;
     std::shared_ptr<rtc::Track> video_track;
+    std::shared_ptr<rtp_statistics> statistics = std::make_shared<rtp_statistics>();
 
     packet_callback on_packet;
     description_callback on_description;
@@ -117,7 +119,12 @@ struct media_publisher::implementation
             return;
         }
 
-        track->setMediaHandler(std::make_shared<rtc::RtcpReceivingSession>());
+        auto statistics_handler = std::make_shared<rtp_statistics_handler>(
+            statistics, rtp_statistics_direction::incoming);
+
+        statistics_handler->addToChain(std::make_shared<rtc::RtcpReceivingSession>());
+
+        track->setMediaHandler(statistics_handler);
 
         track->onOpen([] { spdlog::info("Publisher video track opened"); });
 
@@ -249,5 +256,10 @@ bool media_publisher::request_keyframe()
 }
 
 void media_publisher::close() { impl_->close(); }
+
+rtp_statistics_snapshot media_publisher::statistics() const
+{
+    return impl_->statistics->snapshot();
+}
 
 } // namespace hush

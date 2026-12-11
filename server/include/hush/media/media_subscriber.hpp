@@ -3,12 +3,28 @@
 
 #include <rtc/rtc.hpp>
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 #include <string>
 
 namespace hush
 {
+
+struct subscriber_statistics_snapshot
+{
+    std::uint64_t attempted_packets    = 0;
+    std::uint64_t accepted_packets     = 0;
+    std::uint64_t accepted_bytes       = 0;
+    std::uint64_t short_packets        = 0;
+    std::uint64_t rtcp_packets         = 0;
+    std::uint64_t invalid_version      = 0;
+    std::uint64_t invalid_payload_type = 0;
+    std::uint64_t unsupported_headers  = 0;
+    std::uint64_t not_open_packets     = 0;
+    std::uint64_t failed_packets       = 0;
+    std::uint64_t exceptions           = 0;
+};
 
 class media_subscriber
 {
@@ -36,6 +52,9 @@ public:
     bool send_packet(const rtc::binary &packet);
 
     void close();
+
+    [[nodiscard]]
+    subscriber_statistics_snapshot statistics() const;
 
 private:
     struct implementation;

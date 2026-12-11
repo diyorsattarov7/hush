@@ -43,6 +43,7 @@ if(HUSH_BUILD_SFU)
     )
 
     target_link_libraries(hush-media PUBLIC
+        hush-common
         LibDataChannel::LibDataChannel
         spdlog::spdlog
     )

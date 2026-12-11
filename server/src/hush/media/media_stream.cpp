@@ -21,6 +21,9 @@ struct media_stream::implementation
     mutable std::mutex mutex;
     std::atomic<bool> closed{false};
 
+    mutable std::mutex statistics_mutex;
+    stream_statistics_snapshot statistics;
+
     void initialize(const std::shared_ptr<implementation> &self,
                     media_publisher::description_callback on_description)
     {
@@ -40,19 +43,15 @@ struct media_stream::implementation
     void forward_packet(const rtc::binary &packet)
     {
         if (closed.load())
-        {
             return;
-        }
 
         std::vector<std::shared_ptr<media_subscriber>> snapshot;
 
         {
-            std::lock_guard lock(mutex);
+            std::scoped_lock lock(mutex);
 
             if (closed.load())
-            {
                 return;
-            }
 
             snapshot.reserve(subscribers.size());
 
@@ -62,24 +61,46 @@ struct media_stream::implementation
             }
         }
 
+        std::uint64_t forwarding_attempts = 0;
+        std::uint64_t skipped_not_open    = 0;
+        std::uint64_t forwarding_failures = 0;
+
         for (const auto &subscriber : snapshot)
         {
             if (closed.load())
-            {
                 break;
+
+            if (!subscriber->is_open())
+            {
+                ++skipped_not_open;
+                continue;
             }
+
+            ++forwarding_attempts;
 
             try
             {
-                if (subscriber->is_open())
+                if (!subscriber->send_packet(packet))
                 {
-                    subscriber->send_packet(packet);
+                    ++forwarding_failures;
                 }
             }
-            catch (const std::exception &error)
+            catch (const std::exception &e)
             {
-                spdlog::debug("Media forwarding failed: {}", error.what());
+                ++forwarding_failures;
+
+                spdlog::debug("Failed to forward packet: {}", e.what());
             }
+        }
+
+        {
+            std::scoped_lock lock(statistics_mutex);
+
+            ++statistics.received_packets;
+            statistics.received_bytes += packet.size();
+            statistics.forwarding_attempts += forwarding_attempts;
+            statistics.skipped_not_open += skipped_not_open;
+            statistics.forwarding_failures += forwarding_failures;
         }
     }
 
@@ -286,5 +307,48 @@ bool media_stream::request_keyframe()
 }
 
 void media_stream::close() { impl_->close(); }
+
+rtp_statistics_snapshot media_stream::publisher_statistics() const
+{
+    return impl_->publisher->statistics();
+}
+
+stream_statistics_snapshot media_stream::statistics() const
+{
+    std::scoped_lock lock(impl_->statistics_mutex);
+
+    return impl_->statistics;
+}
+
+std::vector<subscriber_statistics_entry> media_stream::subscriber_statistics() const
+{
+    std::vector<std::pair<std::string, std::shared_ptr<media_subscriber>>> snapshot;
+
+    {
+        std::scoped_lock lock(impl_->mutex);
+
+        snapshot.reserve(impl_->subscribers.size());
+
+        for (const auto &[id, subscriber] : impl_->subscribers)
+        {
+            snapshot.emplace_back(id, subscriber);
+        }
+    }
+
+    std::vector<subscriber_statistics_entry> result;
+
+    result.reserve(snapshot.size());
+
+    for (const auto &[id, subscriber] : snapshot)
+    {
+        result.push_back({
+            .id         = id,
+            .is_open    = subscriber->is_open(),
+            .statistics = subscriber->statistics(),
+        });
+    }
+
+    return result;
+}
 
 } // namespace hush

@@ -24,6 +24,7 @@ target_compile_options(hush-device PRIVATE
 )
 
 target_link_libraries(hush-device PRIVATE
+    hush-common
     PkgConfig::FFMPEG
     LibDataChannel::LibDataChannel
     spdlog::spdlog

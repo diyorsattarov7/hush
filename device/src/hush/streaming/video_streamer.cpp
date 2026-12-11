@@ -1,3 +1,4 @@
+#include <hush/media/rtp_statistics_handler.hpp>
 #include <hush/streaming/video_streamer.hpp>
 
 #include <spdlog/spdlog.h>
@@ -72,6 +73,9 @@ video_streamer::video_streamer()
     auto packetizer = std::make_shared<rtc::H264RtpPacketizer>(
         rtc::NalUnit::Separator::StartSequence, rtp_config_);
 
+    packetizer->addToChain(
+        std::make_shared<rtp_statistics_handler>(statistics_, rtp_statistics_direction::outgoing));
+
     packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(rtp_config_));
     packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>());
 
@@ -141,5 +145,7 @@ void video_streamer::close()
         peer_connection_->close();
     }
 }
+
+rtp_statistics_snapshot video_streamer::statistics() const { return statistics_->snapshot(); }
 
 } // namespace hush

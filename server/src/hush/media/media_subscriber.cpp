@@ -22,6 +22,9 @@ struct media_subscriber::implementation
     std::shared_ptr<rtc::Track> video_track;
     std::shared_ptr<rtc::RtpPacketizationConfig> rtp_config;
 
+    mutable std::mutex statistics_mutex;
+    subscriber_statistics_snapshot statistics;
+
     description_callback on_description;
 
     rtc::SSRC ssrc;
@@ -135,46 +138,75 @@ struct media_subscriber::implementation
 
     bool send_packet(const rtc::binary &packet)
     {
+        std::scoped_lock statistics_lock(statistics_mutex);
+
+        ++statistics.attempted_packets;
+
         if (packet.size() <= sizeof(rtc::RtpHeader))
         {
+            ++statistics.short_packets;
             return false;
         }
 
         if (rtc::IsRtcp(packet))
         {
+            ++statistics.rtcp_packets;
             return false;
         }
 
         rtc::RtpHeader header{};
-
         std::memcpy(&header, packet.data(), sizeof(header));
 
-        if (header.version() != 2 || header.payloadType() != payload_type || header.padding() ||
-            header.extension() || header.csrcCount() != 0)
+        if (header.version() != 2)
         {
+            ++statistics.invalid_version;
             return false;
         }
 
-        std::lock_guard lock(send_mutex);
+        if (header.payloadType() != payload_type)
+        {
+            ++statistics.invalid_payload_type;
+            return false;
+        }
+
+        if (header.padding() || header.extension() || header.csrcCount() != 0)
+        {
+            ++statistics.unsupported_headers;
+            return false;
+        }
+
+        std::scoped_lock send_lock(send_mutex);
 
         if (closed.load() || !video_track->isOpen())
         {
+            ++statistics.not_open_packets;
             return false;
         }
 
-        rtc::binary outgoing = packet;
-
-        header.setSsrc(ssrc);
-
-        std::memcpy(outgoing.data(), &header, sizeof(header));
-
         try
         {
-            return video_track->send(std::move(outgoing));
+            auto outgoing = packet;
+
+            header.setSsrc(ssrc);
+
+            std::memcpy(outgoing.data(), &header, sizeof(header));
+
+            if (!video_track->send(std::move(outgoing)))
+            {
+                ++statistics.failed_packets;
+                return false;
+            }
+
+            ++statistics.accepted_packets;
+            statistics.accepted_bytes += packet.size();
+
+            return true;
         }
-        catch (const std::exception &error)
+        catch (const std::exception &e)
         {
-            spdlog::debug("Subscriber {} packet send failed: {}", ssrc, error.what());
+            ++statistics.exceptions;
+
+            spdlog::debug("Failed to forward RTP packet: {}", e.what());
 
             return false;
         }
@@ -259,5 +291,12 @@ bool media_subscriber::is_closed() const
 bool media_subscriber::send_packet(const rtc::binary &packet) { return impl_->send_packet(packet); }
 
 void media_subscriber::close() { impl_->close(); }
+
+subscriber_statistics_snapshot media_subscriber::statistics() const
+{
+    std::scoped_lock lock(impl_->statistics_mutex);
+
+    return impl_->statistics;
+}
 
 } // namespace hush

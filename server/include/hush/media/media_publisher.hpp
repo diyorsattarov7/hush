@@ -1,6 +1,8 @@
 #ifndef HUSH_MEDIA_PUBLISHER_HPP
 #define HUSH_MEDIA_PUBLISHER_HPP
 
+#include <hush/media/rtp_statistics.hpp>
+
 #include <rtc/rtc.hpp>
 
 #include <functional>
@@ -33,6 +35,9 @@ public:
     bool request_keyframe();
 
     void close();
+
+    [[nodiscard]]
+    rtp_statistics_snapshot statistics() const;
 
 private:
     struct implementation;

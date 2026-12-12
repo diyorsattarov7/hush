@@ -93,8 +93,9 @@ std::string generate_session_id()
 } // namespace
 
 signaling_handler::signaling_handler(websocket_hub &hub, device_registry &devices,
-                                     stream_manager &streams)
-    : hub_(hub), devices_(devices), streams_(streams)
+                                     stream_manager &streams,
+                                     auth::credential_repository &credentials)
+    : hub_(hub), devices_(devices), streams_(streams), credentials_(credentials)
 {
 }
 
@@ -158,6 +159,50 @@ void signaling_handler::shutdown()
     hub_.close_all();
 }
 
+void signaling_handler::close_connection(const std::string &connection_id)
+{
+    if (auto it = heartbeats_.find(connection_id); it != heartbeats_.end())
+        it->second.closing = true;
+    hub_.close(connection_id);
+}
+
+bool signaling_handler::active(const std::string &connection_id)
+{
+    const auto heartbeat = heartbeats_.find(connection_id);
+    const auto identity  = principals_.find(connection_id);
+    if (heartbeat == heartbeats_.end() || heartbeat->second.closing ||
+        identity == principals_.end())
+        return false;
+    try
+    {
+        if (credentials_.is_credential_active(identity->second.token_hash))
+            return true;
+    }
+    catch (const std::exception &)
+    {
+        spdlog::error("Credential status check failed");
+    }
+    close_connection(connection_id);
+    return false;
+}
+
+std::optional<auth::principal> signaling_handler::authenticate(const std::string &connection_id,
+                                                               const json::object &message,
+                                                               auth::principal_type type)
+{
+    const auto *token = message.if_contains("token");
+    if (token && token->is_string())
+    {
+        const auto &value = token->as_string();
+        auto identity     = credentials_.authenticate(std::string_view(value.data(), value.size()));
+        if (identity && identity->type == type)
+            return identity;
+    }
+    spdlog::warn("Authentication rejected: {}", connection_id);
+    close_connection(connection_id);
+    return std::nullopt;
+}
+
 void signaling_handler::maintain_sessions()
 {
     std::lock_guard lock(mutex_);
@@ -169,6 +214,14 @@ void signaling_handler::maintain_sessions()
     for (auto &[id, heartbeat] : heartbeats_)
     {
         if (heartbeat.closing)
+            continue;
+        if (!principals_.contains(id))
+        {
+            if (now - heartbeat.connected_at >= std::chrono::seconds(10))
+                close_connection(id);
+            continue;
+        }
+        if (!active(id))
             continue;
         if (now - heartbeat.last_pong >= std::chrono::seconds(30))
         {
@@ -187,6 +240,11 @@ void signaling_handler::maintain_sessions()
 
     for (const auto &publisher : streams_.publishers())
     {
+        if (!active(publisher.device_connection_id))
+        {
+            remove_publisher(publisher, "credential_inactive");
+            continue;
+        }
         if (streams_.find_by_publisher(publisher.id).empty())
         {
             remove_publisher(publisher, "no_viewers");
@@ -204,6 +262,26 @@ void signaling_handler::maintain_sessions()
 
     for (const auto &session : streams_.sessions())
     {
+        if (!active(session.viewer_connection_id))
+        {
+            remove_stream(session, "credential_inactive");
+            continue;
+        }
+        bool permitted = false;
+        try
+        {
+            permitted = credentials_.has_access(principals_.at(session.viewer_connection_id).id,
+                                                session.device_id);
+        }
+        catch (const std::exception &)
+        {
+            spdlog::error("Permission status check failed");
+        }
+        if (!permitted)
+        {
+            remove_stream(session, "access_revoked");
+            continue;
+        }
         const auto publisher  = streams_.find_publisher(session.publisher_id);
         const auto subscriber = publisher ? publisher->media->find_subscriber(session.id) : nullptr;
 
@@ -254,6 +332,16 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
     if (shutting_down_ || heartbeat == heartbeats_.end() || heartbeat->second.closing)
         return;
 
+    if (!principals_.contains(ctx.uuid) &&
+        std::chrono::steady_clock::now() - heartbeat->second.connected_at >=
+            std::chrono::seconds(10))
+    {
+        close_connection(ctx.uuid);
+        return;
+    }
+    if (principals_.contains(ctx.uuid) && !active(ctx.uuid))
+        return;
+
     if (message.size() > max_message_size)
     {
         send_error(ctx.uuid, "message_too_large", "Message exceeds maximum size");
@@ -275,6 +363,18 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
         const auto &object = value.as_object();
         const auto type    = require_string(object, "type", 64);
 
+        const bool registration = type == "register_device" || type == "register_viewer";
+        if (!principals_.contains(ctx.uuid) && !registration)
+        {
+            close_connection(ctx.uuid);
+            return;
+        }
+        if (principals_.contains(ctx.uuid) && registration)
+        {
+            send_error(ctx.uuid, "already_registered", "Connection already registered");
+            return;
+        }
+
         if (type == "pong")
         {
             const auto nonce = require_string(object, "nonce", 128);
@@ -288,7 +388,7 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
         else if (type == "register_device")
             register_device(ctx.uuid, object);
         else if (type == "register_viewer")
-            register_viewer(ctx.uuid);
+            register_viewer(ctx.uuid, object);
         else if (type == "list_devices")
             list_devices(ctx.uuid);
         else if (type == "start_stream")
@@ -317,16 +417,19 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
 void signaling_handler::register_device(const std::string &connection_id,
                                         const json::object &message)
 {
-    if (viewers_.contains(connection_id) || devices_.find_by_connection(connection_id))
+    auto identity = authenticate(connection_id, message, auth::principal_type::device);
+    if (!identity)
+        return;
+
+    if (require_string(message, "device_id", 128) != identity->id)
     {
-        send_error(connection_id, "already_registered", "Connection already has a registered role");
+        close_connection(connection_id);
         return;
     }
 
     device value;
-
-    value.id            = require_string(message, "device_id", 128);
-    value.name          = require_string(message, "name", 128);
+    value.id            = identity->id;
+    value.name          = identity->name;
     value.connection_id = connection_id;
 
     value.type = parse_device_type(require_string(message, "device_type", 32));
@@ -357,29 +460,26 @@ void signaling_handler::register_device(const std::string &connection_id,
         return;
     }
 
+    principals_.emplace(connection_id, std::move(*identity));
     spdlog::info("Device registered: {}", device_id);
 
     send(connection_id, {{"type", "device_registered"}, {"device_id", device_id}});
 }
 
-void signaling_handler::register_viewer(const std::string &connection_id)
+void signaling_handler::register_viewer(const std::string &connection_id,
+                                        const json::object &message)
 {
-    if (devices_.find_by_connection(connection_id))
-    {
-        send_error(connection_id, "already_registered", "Connection is registered as a device");
+    auto identity = authenticate(connection_id, message, auth::principal_type::viewer);
+    if (!identity)
         return;
-    }
-
-    viewers_.insert(connection_id);
-
+    principals_.emplace(connection_id, std::move(*identity));
     send(connection_id, {{"type", "viewer_registered"}});
-
     spdlog::info("Viewer registered: {}", connection_id);
 }
 
 void signaling_handler::list_devices(const std::string &connection_id)
 {
-    if (!viewers_.contains(connection_id))
+    if (principals_.at(connection_id).type != auth::principal_type::viewer)
     {
         send_error(connection_id, "not_a_viewer", "Viewer registration required");
         return;
@@ -388,23 +488,30 @@ void signaling_handler::list_devices(const std::string &connection_id)
     json::array result;
 
     for (const auto &value : devices_.list())
-        result.emplace_back(serialize_device(value));
+        if (active(value.connection_id) &&
+            credentials_.has_access(principals_.at(connection_id).id, value.id))
+            result.emplace_back(serialize_device(value));
 
     send(connection_id, {{"type", "device_list"}, {"devices", std::move(result)}});
 }
 
 void signaling_handler::start_stream(const std::string &connection_id, const json::object &message)
 {
-    if (!viewers_.contains(connection_id))
+    if (principals_.at(connection_id).type != auth::principal_type::viewer)
     {
         send_error(connection_id, "not_a_viewer", "Viewer registration required");
         return;
     }
 
     const auto device_id = require_string(message, "device_id", 128);
-    const auto value     = devices_.find(device_id);
+    if (!credentials_.has_access(principals_.at(connection_id).id, device_id))
+    {
+        send_error(connection_id, "access_denied", "Device access denied");
+        return;
+    }
+    const auto value = devices_.find(device_id);
 
-    if (!value || !hub_.contains(value->connection_id))
+    if (!value || !active(value->connection_id) || !hub_.contains(value->connection_id))
     {
         send_error(connection_id, "device_offline", "Requested device is unavailable");
         return;
@@ -550,6 +657,12 @@ void signaling_handler::handle_answer(const std::string &connection_id, const js
         return;
     }
 
+    if (!credentials_.has_access(principals_.at(connection_id).id, session->device_id) ||
+        !active(session->device_connection_id))
+    {
+        remove_stream(*session, "access_revoked");
+        return;
+    }
     const auto publisher = streams_.find_publisher(session->publisher_id);
 
     if (!publisher)
@@ -619,7 +732,7 @@ void signaling_handler::on_disconnect(const beauty::ws_context &ctx)
 
     heartbeats_.erase(ctx.uuid);
     hub_.remove(ctx);
-    viewers_.erase(ctx.uuid);
+    principals_.erase(ctx.uuid);
 
     const auto removed_device = devices_.remove_by_connection(ctx.uuid);
 

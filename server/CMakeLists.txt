@@ -1,4 +1,26 @@
 find_package(LibDataChannel CONFIG REQUIRED)
+find_package(OpenSSL 3 REQUIRED COMPONENTS Crypto)
+find_package(SQLite3 REQUIRED)
+
+add_library(hush-auth STATIC
+    src/hush/auth/credential.cpp
+    src/hush/auth/credential_repository.cpp
+)
+
+target_include_directories(hush-auth PUBLIC
+    include
+)
+
+target_compile_options(hush-auth PRIVATE
+    -O2
+    -Wall
+    -Wextra
+)
+
+target_link_libraries(hush-auth PUBLIC
+    OpenSSL::Crypto
+    SQLite::SQLite3
+)
 
 add_library(hush-media STATIC
     src/hush/media/media_publisher.cpp
@@ -42,6 +64,7 @@ target_compile_options(hush-server PRIVATE
 )
 
 target_link_libraries(hush-server PRIVATE
+    hush-auth
     hush-media
     beauty::beauty
     spdlog::spdlog
@@ -63,3 +86,33 @@ if(HUSH_BUILD_SFU)
         -Wextra
     )
 endif()
+
+add_executable(hush-credential-test
+    tests/credential_test.cpp
+)
+
+target_link_libraries(hush-credential-test PRIVATE
+    hush-auth
+)
+
+add_executable(hush-credential-repository-test
+    tests/credential_repository_test.cpp
+)
+
+target_link_libraries(hush-credential-repository-test PRIVATE
+    hush-auth
+)
+
+add_executable(hush-admin
+    tools/admin.cpp
+)
+
+target_link_libraries(hush-admin PRIVATE
+    hush-auth
+)
+
+target_compile_options(hush-admin PRIVATE
+    -O2
+    -Wall
+    -Wextra
+)

@@ -1,6 +1,7 @@
 #ifndef HUSH_SIGNALING_HANDLER_HPP
 #define HUSH_SIGNALING_HANDLER_HPP
 
+#include <hush/auth/credential_repository.hpp>
 #include <hush/devices/device_registry.hpp>
 #include <hush/streaming/stream_manager.hpp>
 #include <hush/websocket/websocket_hub.hpp>
@@ -13,7 +14,6 @@
 #include <string>
 #include <string_view>
 #include <unordered_map>
-#include <unordered_set>
 
 namespace hush
 {
@@ -21,7 +21,8 @@ namespace hush
 class signaling_handler
 {
 public:
-    signaling_handler(websocket_hub &hub, device_registry &devices, stream_manager &streams);
+    signaling_handler(websocket_hub &hub, device_registry &devices, stream_manager &streams,
+                      auth::credential_repository &credentials);
 
     void maintain_sessions();
 
@@ -36,7 +37,13 @@ public:
 private:
     void register_device(const std::string &connection_id, const boost::json::object &message);
 
-    void register_viewer(const std::string &connection_id);
+    void register_viewer(const std::string &connection_id, const boost::json::object &message);
+
+    bool active(const std::string &connection_id);
+    void close_connection(const std::string &connection_id);
+    std::optional<auth::principal> authenticate(const std::string &connection_id,
+                                                const boost::json::object &message,
+                                                auth::principal_type type);
 
     void list_devices(const std::string &connection_id);
 
@@ -60,6 +67,7 @@ private:
     websocket_hub &hub_;
     device_registry &devices_;
     stream_manager &streams_;
+    auth::credential_repository &credentials_;
 
     std::mutex mutex_;
 
@@ -67,8 +75,9 @@ private:
 
     struct heartbeat_state
     {
-        std::chrono::steady_clock::time_point last_pong = std::chrono::steady_clock::now();
-        std::chrono::steady_clock::time_point last_ping = last_pong;
+        std::chrono::steady_clock::time_point connected_at = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point last_pong    = connected_at;
+        std::chrono::steady_clock::time_point last_ping    = last_pong;
         std::string nonce;
         bool closing = false;
     };
@@ -89,7 +98,7 @@ private:
     std::unordered_map<std::string, connection_health> publisher_health_;
     std::unordered_map<std::string, connection_health> subscriber_health_;
 
-    std::unordered_set<std::string> viewers_;
+    std::unordered_map<std::string, auth::principal> principals_;
 };
 
 } // namespace hush

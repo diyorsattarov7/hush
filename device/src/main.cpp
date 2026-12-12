@@ -17,6 +17,10 @@ extern "C"
 #include <libavutil/mathematics.h>
 }
 
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
 #include <algorithm>
 #include <atomic>
 #include <cerrno>
@@ -79,6 +83,50 @@ int receive_packets(hush::video_encoder &encoder, AVPacket *pkt, hush::video_str
     return 0;
 }
 
+std::string read_device_token(const char *path)
+{
+    struct file_descriptor
+    {
+        int value;
+        ~file_descriptor()
+        {
+            if (value >= 0)
+                ::close(value);
+        }
+        file_descriptor(const file_descriptor &)            = delete;
+        file_descriptor &operator=(const file_descriptor &) = delete;
+        explicit file_descriptor(int fd) : value(fd) {}
+    };
+
+    file_descriptor file(::open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW | O_NONBLOCK));
+    struct stat info{};
+    if (file.value < 0 || ::fstat(file.value, &info) != 0 || !S_ISREG(info.st_mode) ||
+        info.st_uid != ::geteuid() || (info.st_mode & 0777) != 0600)
+        throw std::runtime_error(
+            "Credential file must be a regular file owned by this user with mode 600");
+
+    std::string token;
+    char buffer[66];
+    while (true)
+    {
+        const auto count = ::read(file.value, buffer, sizeof(buffer));
+        if (count < 0 && errno == EINTR)
+            continue;
+        if (count < 0)
+            throw std::runtime_error("Cannot read credential file");
+        if (count == 0)
+            break;
+        token.append(buffer, static_cast<std::size_t>(count));
+        if (token.size() > 65)
+            throw std::runtime_error("Invalid device credential");
+    }
+    if (!token.empty() && token.back() == '\n')
+        token.pop_back();
+    if (token.size() != 64 || token.find_first_not_of("0123456789abcdef") != std::string::npos)
+        throw std::runtime_error("Invalid device credential");
+    return token;
+}
+
 namespace json = boost::json;
 
 struct signaling_inbox
@@ -92,13 +140,13 @@ struct signaling_inbox
 class signaling_client
 {
 public:
-    signaling_client(const std::string &url, const std::string &device_id)
+    signaling_client(const std::string &url, const std::string &device_id, const std::string &token)
         : inbox_(std::make_shared<signaling_inbox>()), socket_(std::make_shared<rtc::WebSocket>())
     {
         std::weak_ptr<signaling_inbox> weak_inbox = inbox_;
         std::weak_ptr<rtc::WebSocket> weak_socket = socket_;
         socket_->onOpen(
-            [weak_socket, device_id]
+            [weak_socket, device_id, token]
             {
                 if (auto socket = weak_socket.lock())
                 {
@@ -107,7 +155,7 @@ public:
                         socket->send(
                             json::serialize(json::object{{"type", "register_device"},
                                                          {"device_id", device_id},
-                                                         {"name", device_id},
+                                                         {"token", token},
                                                          {"device_type", "doorbell"},
                                                          {"capabilities", json::array{"video"}}}));
                     }
@@ -523,9 +571,21 @@ int main(int argc, char **argv)
         std::signal(SIGTERM, handle_signal) == SIG_ERR)
         return 1;
 
-    if (argc < 4 || argc > 5 || (argc == 5 && std::string_view(argv[4]) != "--measure-latency"))
+    if (argc < 5 || argc > 6 || (argc == 6 && std::string_view(argv[5]) != "--measure-latency"))
     {
-        spdlog::error("Usage: {} <encoder> <ws-url> <device-id> [--measure-latency]", argv[0]);
+        spdlog::error("Usage: {} <encoder> <ws-url> <device-id> <token-file> [--measure-latency]",
+                      argv[0]);
+        return 1;
+    }
+
+    std::string token;
+    try
+    {
+        token = read_device_token(argv[4]);
+    }
+    catch (const std::exception &error)
+    {
+        spdlog::error("{}", error.what());
         return 1;
     }
 
@@ -537,7 +597,7 @@ int main(int argc, char **argv)
         try
         {
             spdlog::info("Connecting to signaling server: {}", argv[2]);
-            signaling_client client(argv[2], argv[3]);
+            signaling_client client(argv[2], argv[3], token);
             bool registered     = false;
             const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
             while (!shutdown_requested.load() && !client.disconnected())
@@ -563,7 +623,7 @@ int main(int argc, char **argv)
                     int result              = 1;
                     try
                     {
-                        result = run_stream(client, publisher_id, argv[1], argc == 5);
+                        result = run_stream(client, publisher_id, argv[1], argc == 6);
                     }
                     catch (const std::exception &e)
                     {

@@ -1,3 +1,4 @@
+#include <hush/auth/credential_repository.hpp>
 #include <hush/devices/device_registry.hpp>
 #include <hush/signaling/signaling_handler.hpp>
 #include <hush/streaming/stream_manager.hpp>
@@ -12,6 +13,8 @@
 #include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
+#include <sys/stat.h>
+
 #include <atomic>
 #include <chrono>
 #include <csignal>
@@ -24,7 +27,17 @@ int main()
 {
     try
     {
+        ::umask(S_IRWXG | S_IRWXO);
         std::filesystem::create_directories("logs");
+        std::filesystem::create_directories("data");
+        std::filesystem::permissions("data", std::filesystem::perms::owner_all,
+                                     std::filesystem::perm_options::replace);
+        if (std::filesystem::exists("data/hush.db"))
+            std::filesystem::permissions("data/hush.db",
+                                         std::filesystem::perms::owner_read |
+                                             std::filesystem::perms::owner_write,
+                                         std::filesystem::perm_options::replace);
+        hush::auth::credential_repository credentials("data/hush.db", "server/migrations");
 
         auto console_sink = std::make_shared<spdlog::sinks::stdout_color_sink_mt>();
 
@@ -48,7 +61,7 @@ int main()
         hush::device_registry devices;
         hush::stream_manager streams;
 
-        hush::signaling_handler signaling(hub, devices, streams);
+        hush::signaling_handler signaling(hub, devices, streams, credentials);
 
         beauty::server server(app);
 

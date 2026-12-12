@@ -17,3 +17,12 @@ compile_commands.json
 /logs/
 /data/
 *.env
+
+# iOS
+/ios/Hush.xcodeproj/
+/ios/build/
+/ios/DerivedData/
+xcuserdata/
+*.xcuserstate
+
+/.env

@@ -43,7 +43,11 @@ final class SignalingClient {
     var onStateChanged: ((ConnectionState) -> Void)?
     var onMessage: ((IncomingMessage) -> Void)?
 
-    func connect(to url: URL, token: String) {
+    func connect(
+        to url: URL,
+        token: String,
+        previouslyAuthenticated: Bool = false
+    ) {
         disconnect()
 
         guard token.utf8.count == 64,
@@ -59,7 +63,12 @@ final class SignalingClient {
         updateState(.connecting)
 
         connectionTask = Task { [weak self] in
-            await self?.runConnection(url: url, token: token, generation: id)
+            await self?.runConnection(
+                url: url,
+                token: token,
+                generation: id,
+                previouslyAuthenticated: previouslyAuthenticated
+            )
         }
     }
 
@@ -84,9 +93,11 @@ final class SignalingClient {
     private func runConnection(
         url: URL,
         token: String,
-        generation id: UUID
+        generation id: UUID,
+        previouslyAuthenticated: Bool
     ) async {
         var attempt = 0
+        var hasAuthenticated = previouslyAuthenticated
 
         while isCurrent(id) {
             let connection = URLSession.shared.webSocketTask(with: url)
@@ -153,6 +164,7 @@ final class SignalingClient {
                         }
 
                         registered = true
+                        hasAuthenticated = true
                         attempt = 0
                         lastHeartbeat = clock.now
                         updateState(.connected)
@@ -163,7 +175,9 @@ final class SignalingClient {
                         break
 
                     default:
-                        onMessage?(message)
+                        if registered {
+                            onMessage?(message)
+                        }
                     }
                 }
             } catch {
@@ -172,14 +186,14 @@ final class SignalingClient {
                 logger.warning("Signaling connection ended")
                 closeSocket()
 
-                if !registered && attempt == 0 {
+                if !hasAuthenticated {
                     updateState(.failed(
                         "Connection or authentication failed. Check the server and token."
                     ))
                     return
                 }
 
-                attempt += 1
+                attempt = min(attempt + 1, 1000)
                 updateState(.reconnecting(attempt: attempt))
 
                 let delay = min(30, 1 << min(attempt - 1, 5))

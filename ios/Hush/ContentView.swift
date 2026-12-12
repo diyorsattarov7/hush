@@ -1,18 +1,42 @@
 import SwiftUI
 
 struct ContentView: View {
-    let model: CamerasModel
+    let authentication: AuthenticationModel
+    let cameras: CamerasModel
 
     var body: some View {
         NavigationStack {
             Group {
-                if model.connectionState.isConnected {
-                    CamerasView(model: model)
+                if authentication.connectionState.isConnected {
+                    CamerasView(model: cameras)
+                        .toolbar {
+                            ToolbarItem(placement: .topBarLeading) {
+                                connectionMenu
+                            }
+                        }
                 } else {
-                    ConnectionView(model: model)
+                    AuthenticationView(model: authentication)
                 }
             }
             .navigationTitle("Hush")
         }
+        .task {
+            authentication.restore()
+        }
+    }
+
+    private var connectionMenu: some View {
+        Menu {
+            Button("Disconnect") {
+                authentication.disconnect()
+            }
+
+            Button("Sign Out", role: .destructive) {
+                authentication.signOut()
+            }
+        } label: {
+            Image(systemName: "person.crop.circle")
+        }
+        .accessibilityLabel("Connection settings")
     }
 }

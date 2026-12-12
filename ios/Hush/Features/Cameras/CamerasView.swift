@@ -26,15 +26,6 @@ struct CamerasView: View {
             await model.refreshDevices()
         }
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
-                Button {
-                    model.disconnect()
-                } label: {
-                    Image(systemName: "rectangle.portrait.and.arrow.right")
-                }
-                .accessibilityLabel("Disconnect")
-            }
-
             ToolbarItem(placement: .topBarTrailing) {
                 Button {
                     Task {

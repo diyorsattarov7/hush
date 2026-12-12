@@ -1,6 +1,7 @@
 #include <hush/media/rtp_statistics_handler.hpp>
 #include <hush/streaming/video_streamer.hpp>
 
+#include <rtc/pacinghandler.hpp>
 #include <spdlog/spdlog.h>
 
 #include <chrono>
@@ -93,6 +94,21 @@ video_streamer::video_streamer(description_callback on_description)
 
     packetizer->addToChain(std::make_shared<rtc::RtcpSrReporter>(rtp_config_));
     packetizer->addToChain(std::make_shared<rtc::RtcpNackResponder>());
+
+    constexpr double pacing_bitrate = 6'000'000.0;
+    constexpr auto pacing_interval = std::chrono::milliseconds(2);
+    constexpr std::size_t max_queued_packets = 256;
+
+    auto pacing_handler = std::make_shared<rtc::PacingHandler>(
+        pacing_bitrate, pacing_interval, max_queued_packets);
+
+    pacing_handler->onOverflow(
+        []()
+        {
+            spdlog::warn("RTP pacing queue overflow");
+        });
+
+    packetizer->addToChain(pacing_handler);
 
     video_track_->setMediaHandler(packetizer);
 

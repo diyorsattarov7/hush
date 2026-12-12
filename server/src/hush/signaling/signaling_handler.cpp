@@ -152,6 +152,11 @@ void signaling_handler::shutdown()
         for (const auto &session : streams_.sessions())
             remove_stream(session, "server_shutdown");
 
+        for (const auto &[id, request] : recovery_)
+            send(request.viewer_connection_id, {{"type", "stream_stopped"},
+                 {"stream_id", id}, {"reason", "server_shutdown"}});
+        recovery_.clear();
+        recovery_attempts_.clear();
         publisher_health_.clear();
         subscriber_health_.clear();
     }
@@ -257,7 +262,7 @@ void signaling_handler::maintain_sessions()
                                            publisher.media->publisher_connection_state());
 
         if (!reason.empty())
-            remove_publisher(publisher, reason);
+            recover_publisher(publisher, reason);
     }
 
     for (const auto &session : streams_.sessions())
@@ -297,7 +302,12 @@ void signaling_handler::maintain_sessions()
 
         if (!reason.empty())
             remove_stream(session, reason);
+        else if (subscriber->is_open() && publisher->media->is_publisher_open() &&
+                 publisher->media->publisher_connection_state() == rtc::PeerConnection::State::Connected &&
+                 now - publisher->created_at >= std::chrono::seconds(10))
+            recovery_attempts_.erase(session.id);
     }
+    maintain_recovery();
 }
 
 void signaling_handler::on_connect(const beauty::ws_context &ctx)
@@ -495,7 +505,8 @@ void signaling_handler::list_devices(const std::string &connection_id)
     send(connection_id, {{"type", "device_list"}, {"devices", std::move(result)}});
 }
 
-void signaling_handler::start_stream(const std::string &connection_id, const json::object &message)
+void signaling_handler::start_stream(const std::string &connection_id, const json::object &message,
+                                     unsigned recovery_attempt)
 {
     if (principals_.at(connection_id).type != auth::principal_type::viewer)
     {
@@ -504,6 +515,14 @@ void signaling_handler::start_stream(const std::string &connection_id, const jso
     }
 
     const auto device_id = require_string(message, "device_id", 128);
+    if (!recovery_attempt)
+        for (const auto &[id, request] : recovery_)
+            if (request.viewer_connection_id == connection_id && request.device_id == device_id)
+            {
+                send_error(connection_id, "recovery_pending", "Recovery already pending");
+                return;
+            }
+
     if (!credentials_.has_access(principals_.at(connection_id).id, device_id))
     {
         send_error(connection_id, "access_denied", "Device access denied");
@@ -584,6 +603,9 @@ void signaling_handler::start_stream(const std::string &connection_id, const jso
                                                        {"sdp", std::move(sdp)}}));
             });
 
+        if (recovery_attempt)
+            recovery_attempts_[session.id] = recovery_attempt;
+
         send(connection_id,
              {{"type", "stream_created"}, {"stream_id", session.id}, {"device_id", device_id}});
 
@@ -638,7 +660,7 @@ void signaling_handler::handle_offer(const std::string &connection_id, const jso
     }
     catch (...)
     {
-        remove_publisher(*publisher, "negotiation_failed");
+        recover_publisher(*publisher, "negotiation_failed");
         throw;
     }
 }
@@ -709,11 +731,20 @@ void signaling_handler::stop_stream(const std::string &connection_id, const json
             return;
         }
 
-        remove_publisher(*publisher, "device_stopped");
+        recover_publisher(*publisher, "device_stopped");
         return;
     }
 
     const auto stream_id = require_string(message, "stream_id", 128);
+
+    if (auto it = recovery_.find(stream_id); it != recovery_.end() &&
+        it->second.viewer_connection_id == connection_id)
+    {
+        recovery_.erase(it);
+        send(connection_id, {{"type", "stream_stopped"}, {"stream_id", stream_id},
+                             {"reason", "requested"}});
+        return;
+    }
 
     const auto session = streams_.find(stream_id);
 
@@ -729,6 +760,12 @@ void signaling_handler::stop_stream(const std::string &connection_id, const json
 void signaling_handler::on_disconnect(const beauty::ws_context &ctx)
 {
     std::lock_guard lock(mutex_);
+
+    for (auto it = recovery_.begin(); it != recovery_.end();)
+        if (it->second.viewer_connection_id == ctx.uuid)
+            it = recovery_.erase(it);
+        else
+            ++it;
 
     heartbeats_.erase(ctx.uuid);
     hub_.remove(ctx);
@@ -775,6 +812,7 @@ void signaling_handler::remove_stream(const stream_session &session, std::string
         return;
 
     subscriber_health_.erase(session.id);
+    recovery_attempts_.erase(session.id);
     spdlog::info("Subscriber cleanup: {} reason={}", session.id, reason);
 
     const auto publisher = streams_.find_publisher(session.publisher_id);
@@ -793,6 +831,91 @@ void signaling_handler::remove_stream(const stream_session &session, std::string
     }
 }
 
+void signaling_handler::recover_publisher(const publisher_session &publisher,
+                                          std::string_view reason)
+{
+    if (!streams_.find_publisher(publisher.id))
+        return;
+    if (shutting_down_ || !active(publisher.device_connection_id))
+    {
+        remove_publisher(publisher, reason);
+        return;
+    }
+
+    for (const auto &session : streams_.find_by_publisher(publisher.id))
+    {
+        const auto attempt = recovery_attempts_.contains(session.id)
+                                 ? recovery_attempts_.at(session.id) : 0u;
+        bool permitted = false;
+        try
+        {
+            permitted = active(session.viewer_connection_id) &&
+                credentials_.has_access(principals_.at(session.viewer_connection_id).id,
+                                        session.device_id);
+        }
+        catch (const std::exception &)
+        {
+            spdlog::error("Recovery permission check failed");
+        }
+        if (!permitted || attempt >= 3)
+            continue;
+
+        recovery_request request{session.device_id, session.viewer_connection_id,
+                                 session.id, attempt + 1,
+                                 std::chrono::steady_clock::now() +
+                                     std::chrono::seconds(1u << attempt)};
+        recovery_.emplace(session.id, std::move(request));
+        spdlog::info("Recovery scheduled: {} attempt={}", session.id, attempt + 1);
+    }
+    remove_publisher(publisher, reason);
+}
+
+void signaling_handler::maintain_recovery()
+{
+    const auto now = std::chrono::steady_clock::now();
+    for (auto it = recovery_.begin(); it != recovery_.end();)
+    {
+        const auto &request = it->second;
+        bool permitted = false;
+        try
+        {
+            permitted = active(request.viewer_connection_id) &&
+                credentials_.has_access(principals_.at(request.viewer_connection_id).id,
+                                        request.device_id);
+        }
+        catch (const std::exception &)
+        {
+            spdlog::error("Recovery permission check failed");
+        }
+        const auto device = devices_.find(request.device_id);
+        if (!permitted || !device || !active(device->connection_id))
+        {
+            send(request.viewer_connection_id, {{"type", "stream_stopped"},
+                 {"stream_id", request.stream_id}, {"reason", "recovery_cancelled"}});
+            it = recovery_.erase(it);
+            continue;
+        }
+        if (now < request.due)
+        {
+            ++it;
+            continue;
+        }
+        auto next = std::move(it->second);
+        it = recovery_.erase(it);
+        try
+        {
+            start_stream(next.viewer_connection_id, {{"device_id", next.device_id}},
+                         next.attempts);
+        }
+        catch (const std::exception &error)
+        {
+            spdlog::warn("Recovery failed: {}", error.what());
+            send(next.viewer_connection_id, {{"type", "stream_stopped"},
+                 {"stream_id", next.stream_id}, {"reason", "recovery_failed"}});
+        }
+    }
+}
+
 void signaling_handler::remove_publisher(const publisher_session &publisher,
                                          std::string_view reason)
 {
@@ -802,8 +925,9 @@ void signaling_handler::remove_publisher(const publisher_session &publisher,
     {
         streams_.remove(session.id);
         subscriber_health_.erase(session.id);
+        recovery_attempts_.erase(session.id);
 
-        send(session.viewer_connection_id, {{"type", "stream_stopped"},
+        send(session.viewer_connection_id, {{"type", recovery_.contains(session.id) ? "stream_recovering" : "stream_stopped"},
                                             {"stream_id", session.id},
                                             {"reason", std::string(reason)}});
     }

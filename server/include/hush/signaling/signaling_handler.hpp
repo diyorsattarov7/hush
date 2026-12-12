@@ -47,7 +47,8 @@ private:
 
     void list_devices(const std::string &connection_id);
 
-    void start_stream(const std::string &connection_id, const boost::json::object &message);
+    void start_stream(const std::string &connection_id, const boost::json::object &message,
+                      unsigned recovery_attempt = 0);
 
     void handle_offer(const std::string &connection_id, const boost::json::object &message);
 
@@ -63,6 +64,20 @@ private:
     void remove_stream(const stream_session &session, std::string_view reason);
 
     void remove_publisher(const publisher_session &publisher, std::string_view reason);
+
+    struct recovery_request
+    {
+        std::string device_id;
+        std::string viewer_connection_id;
+        std::string stream_id;
+        unsigned attempts = 0;
+        std::chrono::steady_clock::time_point due;
+    };
+
+    void recover_publisher(const publisher_session &publisher, std::string_view reason);
+    void maintain_recovery();
+    std::unordered_map<std::string, recovery_request> recovery_;
+    std::unordered_map<std::string, unsigned> recovery_attempts_;
 
     websocket_hub &hub_;
     device_registry &devices_;

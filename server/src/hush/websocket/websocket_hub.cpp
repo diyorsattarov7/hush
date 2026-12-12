@@ -47,6 +47,20 @@ bool websocket_hub::send(std::string_view uuid, std::string_view message)
     return true;
 }
 
+bool websocket_hub::close(std::string_view uuid)
+{
+    std::shared_ptr<beauty::websocket_session> session;
+    {
+        std::lock_guard lock(mutex_);
+        const auto it = clients_.find(std::string(uuid));
+        if (it == clients_.end())
+            return false;
+        session = it->second;
+    }
+    session->close();
+    return true;
+}
+
 void websocket_hub::close_all()
 {
     std::vector<std::shared_ptr<beauty::websocket_session>> clients;

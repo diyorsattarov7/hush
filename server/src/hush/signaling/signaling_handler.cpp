@@ -165,6 +165,26 @@ void signaling_handler::maintain_sessions()
     if (shutting_down_)
         return;
 
+    const auto now = std::chrono::steady_clock::now();
+    for (auto &[id, heartbeat] : heartbeats_)
+    {
+        if (heartbeat.closing)
+            continue;
+        if (now - heartbeat.last_pong >= std::chrono::seconds(30))
+        {
+            spdlog::warn("Signaling heartbeat timed out: {}", id);
+            hub_.close(id);
+            heartbeat.closing = true;
+            continue;
+        }
+        if (now - heartbeat.last_ping >= std::chrono::seconds(10))
+        {
+            heartbeat.nonce     = generate_session_id();
+            heartbeat.last_ping = now;
+            send(id, {{"type", "ping"}, {"nonce", heartbeat.nonce}});
+        }
+    }
+
     for (const auto &publisher : streams_.publishers())
     {
         if (streams_.find_by_publisher(publisher.id).empty())
@@ -222,6 +242,7 @@ void signaling_handler::on_connect(const beauty::ws_context &ctx)
 
     spdlog::info("WebSocket connected: {} ({} clients)", ctx.uuid, hub_.size());
 
+    heartbeats_.try_emplace(ctx.uuid);
     send(ctx.uuid, {{"type", "connected"}});
 }
 
@@ -229,7 +250,8 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
 {
     std::lock_guard lock(mutex_);
 
-    if (shutting_down_ || !hub_.contains(ctx.uuid))
+    const auto heartbeat = heartbeats_.find(ctx.uuid);
+    if (shutting_down_ || heartbeat == heartbeats_.end() || heartbeat->second.closing)
         return;
 
     if (message.size() > max_message_size)
@@ -253,7 +275,17 @@ void signaling_handler::on_receive(const beauty::ws_context &ctx, std::string_vi
         const auto &object = value.as_object();
         const auto type    = require_string(object, "type", 64);
 
-        if (type == "register_device")
+        if (type == "pong")
+        {
+            const auto nonce = require_string(object, "nonce", 128);
+            if (!heartbeat->second.nonce.empty() && nonce == heartbeat->second.nonce)
+            {
+                heartbeat->second.last_pong = std::chrono::steady_clock::now();
+                heartbeat->second.nonce.clear();
+                spdlog::debug("Signaling heartbeat acknowledged: {}", ctx.uuid);
+            }
+        }
+        else if (type == "register_device")
             register_device(ctx.uuid, object);
         else if (type == "register_viewer")
             register_viewer(ctx.uuid);
@@ -585,6 +617,7 @@ void signaling_handler::on_disconnect(const beauty::ws_context &ctx)
 {
     std::lock_guard lock(mutex_);
 
+    heartbeats_.erase(ctx.uuid);
     hub_.remove(ctx);
     viewers_.erase(ctx.uuid);
 

@@ -65,6 +65,16 @@ private:
 
     bool shutting_down_ = false;
 
+    struct heartbeat_state
+    {
+        std::chrono::steady_clock::time_point last_pong = std::chrono::steady_clock::now();
+        std::chrono::steady_clock::time_point last_ping = last_pong;
+        std::string nonce;
+        bool closing = false;
+    };
+
+    std::unordered_map<std::string, heartbeat_state> heartbeats_;
+
     struct connection_health
     {
         bool established = false;

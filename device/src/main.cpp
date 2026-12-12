@@ -86,6 +86,7 @@ struct signaling_inbox
     std::mutex mutex;
     std::deque<std::string> messages;
     std::atomic<bool> disconnected{false};
+    std::chrono::steady_clock::time_point last_ping = std::chrono::steady_clock::now();
 };
 
 class signaling_client
@@ -131,12 +132,42 @@ public:
                     inbox->disconnected = true;
             });
         socket_->onMessage(
-            [weak_inbox](rtc::message_variant message)
+            [weak_inbox, weak_socket](rtc::message_variant message)
             {
                 auto inbox = weak_inbox.lock();
                 auto *text = std::get_if<std::string>(&message);
                 if (!inbox || !text)
                     return;
+                try
+                {
+                    if (text->size() > 65536)
+                    {
+                        inbox->disconnected = true;
+                        return;
+                    }
+                    const auto object = json::parse(*text).as_object();
+                    const auto *type  = object.if_contains("type");
+                    if (type && type->is_string() && type->as_string() == "ping")
+                    {
+                        const auto &nonce = object.at("nonce").as_string();
+                        if (nonce.empty() || nonce.size() > 128)
+                            throw std::runtime_error("Invalid heartbeat nonce");
+                        if (auto socket = weak_socket.lock(); socket && socket->isOpen())
+                        {
+                            socket->send(
+                                json::serialize(json::object{{"type", "pong"}, {"nonce", nonce}}));
+                            std::lock_guard lock(inbox->mutex);
+                            inbox->last_ping = std::chrono::steady_clock::now();
+                        }
+                        return;
+                    }
+                }
+                catch (const std::exception &error)
+                {
+                    spdlog::warn("Invalid signaling message: {}", error.what());
+                    inbox->disconnected = true;
+                    return;
+                }
                 std::lock_guard lock(inbox->mutex);
                 if (inbox->messages.size() >= 256 || text->size() > 65536)
                 {
@@ -162,7 +193,19 @@ public:
     signaling_client(const signaling_client &)            = delete;
     signaling_client &operator=(const signaling_client &) = delete;
 
-    bool disconnected() const { return inbox_->disconnected.load(); }
+    bool disconnected() const
+    {
+        if (inbox_->disconnected.load())
+            return true;
+        std::lock_guard lock(inbox_->mutex);
+        if (std::chrono::steady_clock::now() - inbox_->last_ping >= std::chrono::seconds(30))
+        {
+            spdlog::warn("Server heartbeat timed out");
+            inbox_->disconnected = true;
+            return true;
+        }
+        return false;
+    }
 
     std::optional<json::object> next()
     {

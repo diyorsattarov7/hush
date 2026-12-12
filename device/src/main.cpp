@@ -518,7 +518,7 @@ int run_stream(signaling_client &client, const std::string &publisher_id,
 
 int main(int argc, char **argv)
 {
-    hush::init_logging();
+    hush::logging_context logging;
     if (std::signal(SIGINT, handle_signal) == SIG_ERR ||
         std::signal(SIGTERM, handle_signal) == SIG_ERR)
         return 1;

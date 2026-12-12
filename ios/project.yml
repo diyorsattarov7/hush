@@ -10,12 +10,19 @@ settings:
     SWIFT_VERSION: "5.0"
     DEVELOPMENT_TEAM: "${DEVELOPMENT_TEAM}"
 
+packages:
+  WebRTC:
+    url: https://github.com/stasel/WebRTC.git
+    exactVersion: "158.0.0"
+
 targets:
   Hush:
     type: application
     platform: iOS
     sources:
       - Hush
+    dependencies:
+      - package: WebRTC
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.hush.local.ios

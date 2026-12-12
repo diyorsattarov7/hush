@@ -2,6 +2,7 @@ import SwiftUI
 
 struct CamerasView: View {
     let model: CamerasModel
+    let liveVideo: LiveVideoModel
 
     var body: some View {
         List {
@@ -13,7 +14,11 @@ struct CamerasView: View {
                 )
             } else {
                 ForEach(model.devices) { device in
-                    Label(device.name, systemImage: "video")
+                    NavigationLink {
+                        LiveVideoView(device: device, model: liveVideo)
+                    } label: {
+                        Label(device.name, systemImage: "video")
+                    }
                 }
             }
 

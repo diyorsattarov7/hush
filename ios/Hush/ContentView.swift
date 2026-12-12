@@ -3,12 +3,13 @@ import SwiftUI
 struct ContentView: View {
     let authentication: AuthenticationModel
     let cameras: CamerasModel
+    let liveVideo: LiveVideoModel
 
     var body: some View {
         NavigationStack {
             Group {
                 if authentication.connectionState.isConnected {
-                    CamerasView(model: cameras)
+                    CamerasView(model: cameras, liveVideo: liveVideo)
                         .toolbar {
                             ToolbarItem(placement: .topBarLeading) {
                                 connectionMenu
